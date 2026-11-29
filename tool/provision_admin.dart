@@ -16,6 +16,9 @@ Future<void> main(List<String> args) async {
   final email = (flags['email'] ?? '').trim().toLowerCase();
   final name = (flags['name'] ?? '').trim();
   final university = (flags['university'] ?? '').trim();
+  final orgSlug = (flags['org'] ?? _inferOrgSlug(university)).trim().toLowerCase();
+  final city = (flags['city'] ?? 'Wah Cantt').trim();
+  final joinCode = (flags['join-code'] ?? _inferJoinCode(orgSlug)).trim().toUpperCase();
   final uniId = (flags['uni-id'] ?? _inferUniversityId(university)).trim();
   final requestId = flags['request-id']?.trim();
   final nonInteractiveConfirm = flags['confirm'] == 'PROVISION';
@@ -27,7 +30,8 @@ Future<void> main(List<String> args) async {
     stderr.writeln(
       'Usage: dart run tool/provision_admin.dart '
       '--email <official-email> --name "<Full Name>" '
-      '--university "<University Name>" [--uni-id <uni-id>] [--request-id <uuid>]',
+      '--university "<University Name>" [--org <org-slug>] [--city "<City>"] '
+      '[--join-code <CODE>] [--uni-id <org-uuid>] [--request-id <uuid>]',
     );
     exit(1);
   }
@@ -35,11 +39,12 @@ Future<void> main(List<String> args) async {
   final env = SupportEnv.load(operatorOverride: flags['operator']);
 
   stdout.writeln('===========================================================');
-  stdout.writeln(' CAMPUS NAVIGATOR — ADMIN PROVISIONING (SUPPORT ONLY)');
+  stdout.writeln(' UNIBUS — ADMIN PROVISIONING (SUPPORT ONLY)');
   stdout.writeln('===========================================================');
   stdout.writeln(' Target Email : $email');
   stdout.writeln(' Focal Person : $name');
-  stdout.writeln(' University   : $university ($uniId)');
+  stdout.writeln(' Organization : $university (--org $orgSlug, id: $uniId)');
+  stdout.writeln(' Join Code    : $joinCode ($city)');
   if (requestId != null && requestId.isNotEmpty) {
     stdout.writeln(' Request ID   : $requestId');
   }
@@ -78,12 +83,30 @@ Future<void> main(List<String> args) async {
     exit(3);
   }
 
-  // 2. Generate CSPRNG temporary password (>= 16 chars, mixed classes, no ambiguous chars)
+  // 2. Ensure the organization row exists in public.organizations
+  await supportHttpRequest(
+    env,
+    method: 'POST',
+    path: '/rest/v1/organizations?on_conflict=id',
+    extraHeaders: const <String, String>{
+      'Prefer': 'resolution=merge-duplicates,return=minimal',
+    },
+    jsonBody: <String, dynamic>{
+      'id': uniId,
+      'name': university,
+      'slug': orgSlug,
+      'city': city,
+      'join_code': joinCode,
+      'is_active': true,
+    },
+  );
+
+  // 3. Generate CSPRNG temporary password (>= 16 chars, mixed classes, no ambiguous chars)
   final tempPassword = generateCsprngTempPassword(length: 20);
   final expiresAt = DateTime.now().toUtc().add(const Duration(hours: 72));
   final expiresIso = expiresAt.toIso8601String();
 
-  // 3. Create user via Supabase Auth Admin REST API (/auth/v1/admin/users)
+  // 4. Create user via Supabase Auth Admin REST API (/auth/v1/admin/users)
   final createRes = await supportHttpRequest(
     env,
     method: 'POST',
@@ -97,6 +120,7 @@ Future<void> main(List<String> args) async {
         'must_change_password': true,
         'temp_expires_at': expiresIso,
         'org_name': university,
+        'org_id': uniId,
         'university_id': uniId,
       },
       'user_metadata': <String, dynamic>{
@@ -120,7 +144,7 @@ Future<void> main(List<String> args) async {
     exit(4);
   }
 
-  // 4. Update public.profiles metadata (org_name, university_id, provisioned_by, provisioned_at, must_change_password, temp_expires_at)
+  // 5. Update public.profiles metadata (org_id, org_name, provisioned_by, provisioned_at, must_change_password, temp_expires_at)
   await supportHttpRequest(
     env,
     method: 'PATCH',
@@ -129,7 +153,7 @@ Future<void> main(List<String> args) async {
     jsonBody: <String, dynamic>{
       'role': 'admin',
       'full_name': name,
-      'university_id': uniId,
+      'org_id': uniId,
       'org_name': university,
       'is_active': true,
       'must_change_password': true,
@@ -192,9 +216,24 @@ Future<void> main(List<String> args) async {
 
 String _inferUniversityId(String universityName) {
   final lower = universityName.toLowerCase();
-  if (lower.contains('nust')) return 'uni-nust-isb';
-  if (lower.contains('comsats') || lower.contains('cui')) {
-    return 'uni-comsats-isb';
+  if (lower.contains('comsats') || lower.contains('cui') || lower.contains('wah')) {
+    return '11111111-1111-4111-8111-111111111111';
   }
-  return 'uni-fast-isb';
+  return '22222222-2222-4222-8222-222222222222';
+}
+
+String _inferOrgSlug(String universityName) {
+  final lower = universityName.toLowerCase();
+  if (lower.contains('comsats') || lower.contains('wah')) return 'comsats-wah';
+  if (lower.contains('fast')) return 'fast-isb';
+  return lower
+      .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+      .replaceAll(RegExp(r'^-+|-+$'), '');
+}
+
+String _inferJoinCode(String slug) {
+  if (slug.contains('wah')) return 'CUIWAH2026';
+  if (slug.contains('fast')) return 'FASTISB2026';
+  final clean = slug.replaceAll(RegExp(r'[^a-z0-9]'), '').toUpperCase();
+  return '${clean.length > 6 ? clean.substring(0, 6) : clean}2026';
 }

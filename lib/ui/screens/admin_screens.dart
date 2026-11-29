@@ -7,6 +7,7 @@ import '../../core/constants.dart';
 import '../../core/geo_utils.dart';
 import '../../state/controllers.dart';
 import '../theme/campus_theme.dart';
+import '../widgets/unibus_admin_fleet_card.dart';
 import 'messages_and_bot_screens.dart';
 import 'navigation_screen.dart';
 
@@ -233,6 +234,9 @@ class AdminDashboardTab extends StatelessWidget {
               ],
             ),
           ),
+
+          // Live Multi-Bus Admin Fleet Map, Filters, Driver Credentials & Roster
+          const AdminLiveFleetDashboardCard(),
 
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),

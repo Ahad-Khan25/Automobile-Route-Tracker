@@ -7,6 +7,7 @@ import '../../core/config.dart';
 import '../../core/constants.dart';
 import '../../state/controllers.dart';
 import '../theme/campus_theme.dart';
+import '../widgets/unibus_student_card.dart';
 import 'messages_and_bot_screens.dart';
 import 'navigation_screen.dart';
 
@@ -284,6 +285,9 @@ class UserHomeTab extends StatelessWidget {
               ],
             ),
           ),
+
+          // Live Single-Bus Student Tracker & "Missed the Bus?" Catch-Up Helper
+          const StudentLiveBusDashboardCard(),
 
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
