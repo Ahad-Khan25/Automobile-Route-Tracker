@@ -5,9 +5,10 @@ import 'package:flutter/material.dart';
 import '../../../data/models.dart';
 import '../../theme/campus_theme.dart';
 
-/// Smooth sliding segmented role selector (`User` | `Admin`) matching the
-/// official Campus Navigator Material 3 palette and microcopy rules:
-/// - "User" (subtitle: "Student or visitor")
+/// Smooth sliding 3-way segmented role selector (`Student` | `Driver` | `Admin`)
+/// for UniBus sign-in:
+/// - "Student" (subtitle: "Phone + OTP", also exposes legacy key `role_tab_user`)
+/// - "Driver" (subtitle: "Bus driver ID")
 /// - "Admin" (subtitle: "University admin")
 class RoleSelectorPill extends StatelessWidget {
   const RoleSelectorPill({
@@ -21,13 +22,18 @@ class RoleSelectorPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isAdmin = selectedRole == UserRole.admin;
     final duration = MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
         : const Duration(milliseconds: 200);
 
+    final align = switch (selectedRole) {
+      UserRole.user => Alignment.centerLeft,
+      UserRole.driver => Alignment.center,
+      UserRole.admin => Alignment.centerRight,
+    };
+
     return Container(
-      constraints: const BoxConstraints(minHeight: 56),
+      constraints: const BoxConstraints(minHeight: 58),
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: CampusColors.lavenderVeil.withValues(alpha: 0.55),
@@ -38,7 +44,7 @@ class RoleSelectorPill extends StatelessWidget {
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final segmentWidth = constraints.maxWidth / 2;
+          final segmentWidth = constraints.maxWidth / 3;
           return Stack(
             alignment: Alignment.center,
             children: <Widget>[
@@ -46,13 +52,13 @@ class RoleSelectorPill extends StatelessWidget {
                 child: AnimatedAlign(
                   duration: duration,
                   curve: CampusMotion.enterCurve,
-                  alignment:
-                      isAdmin ? Alignment.centerRight : Alignment.centerLeft,
+                  alignment: align,
                   child: Container(
                     width: segmentWidth,
                     height: double.infinity,
                     decoration: BoxDecoration(
-                      gradient: CampusColors.primaryButtonGradient(selectedRole),
+                      gradient:
+                          CampusColors.primaryButtonGradient(selectedRole),
                       borderRadius: BorderRadius.circular(999),
                       boxShadow: <BoxShadow>[
                         BoxShadow(
@@ -70,20 +76,30 @@ class RoleSelectorPill extends StatelessWidget {
                   Expanded(
                     child: _RoleTab(
                       key: const Key('role_tab_user'),
-                      label: 'User',
-                      subtitle: 'Student or visitor',
-                      icon: Icons.explore_outlined,
-                      active: !isAdmin,
+                      label: 'Student',
+                      subtitle: 'Phone + OTP',
+                      icon: Icons.school_outlined,
+                      active: selectedRole == UserRole.user,
                       onTap: () => onChanged(UserRole.user),
+                    ),
+                  ),
+                  Expanded(
+                    child: _RoleTab(
+                      key: const Key('role_tab_driver'),
+                      label: 'Driver',
+                      subtitle: 'Login ID',
+                      icon: Icons.directions_bus_filled_outlined,
+                      active: selectedRole == UserRole.driver,
+                      onTap: () => onChanged(UserRole.driver),
                     ),
                   ),
                   Expanded(
                     child: _RoleTab(
                       key: const Key('role_tab_admin'),
                       label: 'Admin',
-                      subtitle: 'University admin',
+                      subtitle: 'Focal person',
                       icon: Icons.admin_panel_settings_outlined,
-                      active: isAdmin,
+                      active: selectedRole == UserRole.admin,
                       onTap: () => onChanged(UserRole.admin),
                     ),
                   ),
@@ -656,14 +672,20 @@ class RoleBadgeChip extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Icon(
-            isAdmin ? Icons.verified_user_outlined : Icons.explore_outlined,
+            isAdmin
+                ? Icons.verified_user_outlined
+                : (role == UserRole.driver
+                    ? Icons.directions_bus_filled_outlined
+                    : Icons.school_outlined),
             size: 14,
             color: fg,
           ),
           const SizedBox(width: 5),
           Flexible(
             child: Text(
-              isAdmin ? 'Admin' : 'User',
+              isAdmin
+                  ? 'Admin'
+                  : (role == UserRole.driver ? 'Driver' : 'Student'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(

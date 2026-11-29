@@ -3,6 +3,9 @@ import 'package:latlong2/latlong.dart';
 import '../data/models.dart';
 import 'constants.dart';
 
+/// Convenient alias so both `LatLng` and `GeoPoint` work interchangeably.
+typedef GeoPoint = LatLng;
+
 /// A single raw GPS fix sample collected during on-site location capture.
 class Fix {
   final double lat;
@@ -217,6 +220,10 @@ class GeoUtils {
     return _earthRadiusMeters * c;
   }
 
+  /// Alias for [haversineDistance] in meters.
+  static double haversineDistanceMeters(LatLng a, LatLng b) =>
+      haversineDistance(a, b);
+
   /// Initial bearing in degrees [0, 360) from [from] to [to].
   static double bearing(LatLng from, LatLng to) {
     final lat1 = _toRadians(from.latitude);
@@ -229,6 +236,9 @@ class GeoUtils {
     final brng = _toDegrees(math.atan2(y, x));
     return (brng + 360.0) % 360.0;
   }
+
+  /// Alias for [bearing] in degrees [0, 360).
+  static double bearingDegrees(LatLng from, LatLng to) => bearing(from, to);
 
   /// Signed turn angle in degrees (-180, 180] from [prevBearing] to [nextBearing].
   /// Negative = left turn, Positive = right turn.
@@ -306,8 +316,9 @@ class GeoUtils {
   /// Finds the nearest point on [polyline] to [point].
   static PolylineSnapResult snapToPolyline(
     LatLng point,
-    List<LatLng> polyline,
-  ) {
+    List<LatLng> polyline, {
+    int? previousSegmentIndex,
+  }) {
     if (polyline.isEmpty) {
       return PolylineSnapResult(
         snappedPoint: point,

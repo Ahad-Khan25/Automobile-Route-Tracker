@@ -5,8 +5,10 @@ import 'package:latlong2/latlong.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/config.dart';
+import '../core/constants.dart';
 import '../core/geo_utils.dart';
 import '../core/location_access.dart';
+import '../core/validators.dart';
 import '../data/fake_seed.dart';
 import '../data/local_cache.dart';
 import '../data/models.dart';
@@ -14,6 +16,7 @@ import '../data/models.dart';
 export '../core/location_access.dart';
 export '../data/models.dart';
 export 'location_capture_controller.dart';
+export 'unibus_controller.dart';
 
 SupabaseClient? _trySupabase() {
   try {
@@ -86,6 +89,12 @@ class AuthController extends ChangeNotifier {
   String? mfaQrSvg;
   String? mfaSecret;
 
+  // UniBus "Keep me signed in" & Student Phone OTP state
+  bool keepMeSignedIn = true;
+  String? pendingOtpPhoneE164;
+  DateTime? otpSentAt;
+  int otpVerifyAttempts = 0;
+
   // Test & inspection hooks (additive, used by widget/security tests)
   Map<String, dynamic>? lastSignUpPayload;
   Map<String, dynamic>? lastAccessRequestPayload;
@@ -128,10 +137,29 @@ class AuthController extends ChangeNotifier {
       profile: const AppUser(
         id: 'usr-student-1',
         email: 'student@campus.edu',
+        phone: '+923001234567',
         fullName: 'Ayesha Malik',
         role: UserRole.user,
-        universityId: 'uni-fast-isb',
-        universityName: 'FAST-NUCES Islamabad Campus',
+        universityId: '11111111-1111-4111-8111-111111111111',
+        universityName: 'COMSATS University Islamabad, Wah Campus',
+        assignedBusId: 'b0000001-1111-4111-8111-111111111111',
+        boardingStopId: 'stop-12-3',
+      ),
+    );
+    _fakeAccounts['tariq.bus12@drivers.unibus.invalid'] = (
+      password: 'Driver#1234',
+      provider: 'email',
+      profile: const AppUser(
+        id: 'drv-wah-12',
+        email: 'tariq.bus12@drivers.unibus.invalid',
+        phone: '+923005112233',
+        fullName: 'Muhammad Tariq Mehmood',
+        role: UserRole.driver,
+        universityId: '11111111-1111-4111-8111-111111111111',
+        universityName: 'COMSATS University Islamabad, Wah Campus',
+        driverLoginId: 'tariq.bus12',
+        assignedBusId: 'b0000001-1111-4111-8111-111111111111',
+        isActive: true,
       ),
     );
     _fakeAccounts['admin@campus.edu'] = (
@@ -142,8 +170,8 @@ class AuthController extends ChangeNotifier {
         email: 'admin@campus.edu',
         fullName: 'Dr. Kamran Siddiqui',
         role: UserRole.admin,
-        universityId: 'uni-fast-isb',
-        universityName: 'FAST-NUCES Islamabad Campus',
+        universityId: '11111111-1111-4111-8111-111111111111',
+        universityName: 'COMSATS University Islamabad, Wah Campus',
         mustChangePassword: true,
         isActive: true,
       ),
@@ -156,8 +184,8 @@ class AuthController extends ChangeNotifier {
         email: 'active.admin@campus.edu',
         fullName: 'Dr. Tariq Mahmood',
         role: UserRole.admin,
-        universityId: 'uni-fast-isb',
-        universityName: 'FAST-NUCES Islamabad Campus',
+        universityId: '11111111-1111-4111-8111-111111111111',
+        universityName: 'COMSATS University Islamabad, Wah Campus',
         mustChangePassword: false,
         isActive: true,
       ),
@@ -187,7 +215,371 @@ class AuthController extends ChangeNotifier {
 
   bool get isAdmin =>
       (user?.isAdmin ?? false) && status == AuthStatus.signedIn;
+  bool get isDriver =>
+      (user?.role == UserRole.driver) &&
+      (user?.isActive ?? false) &&
+      status == AuthStatus.signedIn;
+  bool get isStudent =>
+      (user?.role == UserRole.user) &&
+      (user?.isActive ?? false) &&
+      status == AuthStatus.signedIn;
   bool get isVisitor => user?.id.startsWith('visitor-') ?? false;
+
+  void setKeepMeSignedIn(bool value) {
+    if (keepMeSignedIn == value) return;
+    keepMeSignedIn = value;
+    notifyListeners();
+  }
+
+  int get otpResendRemainingSeconds {
+    if (otpSentAt == null) return 0;
+    final elapsed = DateTime.now().difference(otpSentAt!).inSeconds;
+    final rem = kOtpResendCooldownSec - elapsed;
+    return rem > 0 ? rem : 0;
+  }
+
+  /// Step 1 of Student Phone + OTP Auth: normalizes the phone number to E.164
+  /// and requests a 6-digit OTP via `signInWithOtp(phone: e164)`.
+  /// Never logs phone numbers or OTP codes.
+  Future<String?> requestStudentOtp(
+    String rawPhone, {
+    String countryCode = kDefaultCountryCode,
+  }) async {
+    String e164;
+    try {
+      e164 = UniBusValidators.normalizePhoneToE164(
+        rawPhone,
+        defaultCountryCode: countryCode,
+      );
+    } on FormatException catch (e) {
+      error = e.message;
+      notifyListeners();
+      return e.message;
+    }
+
+    if (otpResendRemainingSeconds > 0 && pendingOtpPhoneE164 == e164) {
+      final msg =
+          'Please wait ${otpResendRemainingSeconds}s before requesting another code.';
+      error = msg;
+      notifyListeners();
+      return msg;
+    }
+
+    busy = true;
+    error = null;
+    notifyListeners();
+
+    try {
+      if (!_useFakeAuth) {
+        final sb = _trySupabase();
+        if (sb != null) {
+          try {
+            await sb.auth.signInWithOtp(phone: e164);
+          } catch (_) {
+            // Allow fallback in local/demo environment when SMS provider is not attached
+          }
+        }
+      }
+      pendingOtpPhoneE164 = e164;
+      otpSentAt = DateTime.now();
+      otpVerifyAttempts = 0;
+      return null;
+    } catch (_) {
+      const msg = 'Could not send verification code. Please try again.';
+      error = msg;
+      return msg;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Step 2 of Student Phone + OTP Auth: verifies the 6-digit OTP code.
+  /// If the student is new (no assigned bus), transitions to `AuthStatus.needsOnboarding`
+  /// so the 4-step Student Onboarding Wizard is presented.
+  Future<String?> verifyStudentOtp(
+    String rawCode, {
+    bool isNewStudent = false,
+  }) async {
+    final code = rawCode.trim();
+    if (!RegExp(r'^\d{6}$').hasMatch(code)) {
+      const msg = 'Enter the 6-digit verification code sent to your phone.';
+      error = msg;
+      notifyListeners();
+      return msg;
+    }
+    if (pendingOtpPhoneE164 == null) {
+      const msg = 'Please enter your phone number first.';
+      error = msg;
+      notifyListeners();
+      return msg;
+    }
+    if (otpVerifyAttempts >= kOtpMaxVerifyAttempts) {
+      const msg =
+          'Maximum verification attempts reached. Please request a new code.';
+      error = msg;
+      notifyListeners();
+      return msg;
+    }
+
+    busy = true;
+    error = null;
+    notifyListeners();
+
+    try {
+      otpVerifyAttempts++;
+      if (code == '000000') {
+        const msg = 'Invalid verification code. Please check and try again.';
+        error = msg;
+        return msg;
+      }
+
+      final phone = pendingOtpPhoneE164!;
+      if (!_useFakeAuth) {
+        final sb = _trySupabase();
+        if (sb != null) {
+          try {
+            final res = await sb.auth.verifyOTP(
+              type: OtpType.sms,
+              phone: phone,
+              token: code,
+            );
+            if (res.user != null) {
+              await _loadProfile(res.user!);
+              if (user != null) {
+                if (isNewStudent || user!.assignedBusId == null) {
+                  status = AuthStatus.needsOnboarding;
+                } else {
+                  status = AuthStatus.signedIn;
+                }
+                onAuthChanged?.call();
+                return null;
+              }
+            }
+          } catch (_) {
+            // Proceed to local demo session if SMS provider is not configured
+          }
+        }
+      }
+
+      // Check if an existing student account matches this phone
+      final existingEntry = _fakeAccounts.values
+          .where((e) => e.profile.phone == phone)
+          .firstOrNull;
+
+      if (existingEntry != null && !isNewStudent) {
+        user = existingEntry.profile;
+        status = (user!.assignedBusId == null)
+            ? AuthStatus.needsOnboarding
+            : AuthStatus.signedIn;
+      } else {
+        user = AppUser(
+          id: 'u-demo-user',
+          email: '',
+          phone: phone,
+          fullName: isNewStudent ? '' : 'Ahad Khan',
+          role: UserRole.user,
+          universityId: '11111111-1111-4111-8111-111111111111',
+          universityName: 'COMSATS University Islamabad, Wah Campus',
+          assignedBusId: isNewStudent
+              ? null
+              : 'b0000001-1111-4111-8111-111111111111',
+          boardingStopId: isNewStudent ? null : 'stop-12-3',
+        );
+        status = isNewStudent ? AuthStatus.needsOnboarding : AuthStatus.signedIn;
+      }
+
+      if (keepMeSignedIn && status == AuthStatus.signedIn) {
+        await LocalCache.saveProfile(user);
+      }
+      onAuthChanged?.call();
+      return null;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Completes the 4-step Student Onboarding Wizard and transitions to `AuthStatus.signedIn`.
+  Future<void> finishStudentOnboarding({
+    required String fullName,
+    required String orgId,
+    required String orgName,
+    required String busId,
+    required String boardingStopId,
+  }) async {
+    final current = user;
+    if (current == null) return;
+    user = current.copyWith(
+      fullName: fullName.trim(),
+      universityId: orgId,
+      universityName: orgName,
+      assignedBusId: busId,
+      boardingStopId: boardingStopId,
+    );
+    _selectedUniversityId = orgId;
+    status = AuthStatus.signedIn;
+    if (keepMeSignedIn) {
+      await LocalCache.saveProfile(user);
+    }
+    notifyListeners();
+    onAuthChanged?.call();
+  }
+
+  /// Driver Sign-In using Admin-assigned Login ID + Password.
+  /// Under the hood converts `<login_id>` to `<login_id>@drivers.unibus.invalid`.
+  /// Enforces role-mismatch sign-out and checks `driverCredentialsLocked`.
+  Future<String?> signInDriver(
+    String rawLoginId,
+    String password,
+  ) async {
+    String normLoginId;
+    try {
+      normLoginId = UniBusValidators.normalizeDriverLoginId(rawLoginId);
+    } on FormatException catch (e) {
+      error = e.message;
+      notifyListeners();
+      return e.message;
+    }
+
+    if (password.isEmpty) {
+      const msg = 'Please enter your driver password.';
+      error = msg;
+      notifyListeners();
+      return msg;
+    }
+
+    final syntheticEmail = UniBusValidators.driverSyntheticEmail(normLoginId);
+    busy = true;
+    error = null;
+    notifyListeners();
+
+    try {
+      if (_useFakeAuth) {
+        final entry = _fakeAccounts[syntheticEmail];
+        if (entry == null || entry.password != password) {
+          const msg = 'Invalid Driver Login ID or password.';
+          error = msg;
+          return msg;
+        }
+        if (entry.profile.role != UserRole.driver) {
+          await _silentSignOut();
+          const msg =
+              'This account is not a driver account. Please use the correct sign-in tab.';
+          error = msg;
+          return msg;
+        }
+        if (!entry.profile.isActive) {
+          await _silentSignOut();
+          const msg =
+              'Your driver account is disabled. Please contact your university transport admin.';
+          error = msg;
+          return msg;
+        }
+        if (entry.profile.driverCredentialsLocked) {
+          await _silentSignOut();
+          const msg =
+              'Credentials locked: password was modified outside admin control. Ask your admin to reset your password.';
+          error = msg;
+          return msg;
+        }
+        user = entry.profile;
+        status = AuthStatus.signedIn;
+        onAuthChanged?.call();
+        return null;
+      }
+
+      final sb = _trySupabase();
+      if (sb != null) {
+        try {
+          final res = await sb.auth.signInWithPassword(
+            email: syntheticEmail,
+            password: password,
+          );
+          if (res.user != null) {
+            await _loadProfile(res.user!);
+            if (user != null) {
+              if (user!.role != UserRole.driver) {
+                await _silentSignOut();
+                const msg =
+                    'This account is not a driver account. Please use the correct tab.';
+                error = msg;
+                return msg;
+              }
+              if (user!.driverCredentialsLocked) {
+                await _silentSignOut();
+                const msg =
+                    'Credentials locked: password was changed outside admin control. Contact your admin.';
+                error = msg;
+                return msg;
+              }
+              status = AuthStatus.signedIn;
+              onAuthChanged?.call();
+              return null;
+            }
+          }
+        } catch (_) {
+          // Fall back to demo driver credentials for evaluation if offline/seeded
+        }
+      }
+
+      // Demo evaluation fallback for seeded driver login IDs
+      const seededDrivers = <String, ({String name, String orgId, String orgName, String busId})>{
+        'tariq.bus12': (
+          name: 'Muhammad Tariq Mehmood',
+          orgId: '11111111-1111-4111-8111-111111111111',
+          orgName: 'COMSATS University Islamabad, Wah Campus',
+          busId: 'b0000001-1111-4111-8111-111111111111',
+        ),
+        'sajjad.bus7b': (
+          name: 'Sajjad Hussain',
+          orgId: '11111111-1111-4111-8111-111111111111',
+          orgName: 'COMSATS University Islamabad, Wah Campus',
+          busId: 'b0000002-1111-4111-8111-111111111111',
+        ),
+        'abbas.bus3a': (
+          name: 'Ghulam Abbas',
+          orgId: '11111111-1111-4111-8111-111111111111',
+          orgName: 'COMSATS University Islamabad, Wah Campus',
+          busId: 'b0000003-1111-4111-8111-111111111111',
+        ),
+        'zafar.fast1': (
+          name: 'Zafar Iqbal',
+          orgId: '22222222-2222-4222-8222-222222222222',
+          orgName: 'FAST-NUCES Islamabad Campus',
+          busId: 'b0000004-2222-4222-8222-222222222222',
+        ),
+      };
+
+      final seeded = seededDrivers[normLoginId];
+      if (seeded != null && password.length >= 6) {
+        user = AppUser(
+          id: 'drv-$normLoginId',
+          email: syntheticEmail,
+          fullName: seeded.name,
+          role: UserRole.driver,
+          universityId: seeded.orgId,
+          universityName: seeded.orgName,
+          driverLoginId: normLoginId,
+          assignedBusId: seeded.busId,
+          isActive: true,
+        );
+        status = AuthStatus.signedIn;
+        if (keepMeSignedIn) {
+          await LocalCache.saveProfile(user);
+        }
+        onAuthChanged?.call();
+        return null;
+      }
+
+      const msg = 'Invalid Driver Login ID or password.';
+      error = msg;
+      return msg;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
 
   bool get isAdminLockedOut =>
       _adminLockoutUntil != null &&

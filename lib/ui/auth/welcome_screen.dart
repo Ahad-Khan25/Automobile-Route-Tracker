@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/constants.dart';
 import '../intro/widgets/campus_explorer_illustration.dart';
 import '../intro/widgets/pastel_wave_backdrop.dart';
 import '../theme/campus_theme.dart';
@@ -66,7 +67,7 @@ class WelcomeScreen extends StatelessWidget {
                           const SizedBox(width: 10),
                           Flexible(
                             child: Text(
-                              'Campus Navigator',
+                              kAppName,
                               key: const Key('welcome_app_name'),
                               textAlign: TextAlign.center,
                               style: Theme.of(context)
@@ -93,7 +94,7 @@ class WelcomeScreen extends StatelessWidget {
                       ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 330),
                         child: Text(
-                          'Find any room, office or lab on campus and get guided there.',
+                          'Live university bus tracking, stop-by-stop ETAs & missed-bus catch-up helper.',
                           textAlign: TextAlign.center,
                           style: Theme.of(context)
                               .textTheme

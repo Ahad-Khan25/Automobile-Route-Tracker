@@ -1,14 +1,52 @@
 import 'package:latlong2/latlong.dart';
 import '../core/constants.dart';
+import '../core/geo_utils.dart';
+import '../core/eta/eta_engine.dart';
 
 enum LoadState { loading, ready, empty, error }
 
-enum UserRole { user, admin }
+enum UserRole {
+  user, // student / default alias for backward compatibility
+  driver,
+  admin;
+
+  static const UserRole student = UserRole.user;
+
+  bool get isStudent => this == UserRole.user;
+  bool get isDriver => this == UserRole.driver;
+  bool get isAdmin => this == UserRole.admin;
+
+  String toDbString() {
+    switch (this) {
+      case UserRole.admin:
+        return 'admin';
+      case UserRole.driver:
+        return 'driver';
+      case UserRole.user:
+        return 'student';
+    }
+  }
+
+  static UserRole fromDbString(String? raw) {
+    switch ((raw ?? '').trim().toLowerCase()) {
+      case 'admin':
+      case 'platform_admin':
+        return UserRole.admin;
+      case 'driver':
+        return UserRole.driver;
+      case 'student':
+      case 'user':
+      default:
+        return UserRole.user;
+    }
+  }
+}
 
 enum AuthStatus {
   unknown,
   signedOut,
   signedIn,
+  needsOnboarding,
   needsPasswordChange,
   needsMfaEnroll,
   needsMfaVerify,
@@ -263,6 +301,7 @@ class University {
 class AppUser {
   final String id;
   final String email;
+  final String? phone;
   final String fullName;
   final UserRole role;
   final String? avatarUrl;
@@ -272,26 +311,38 @@ class AppUser {
   final bool isActive;
   final DateTime? tempExpiresAt;
   final String? orgName;
+  final String? assignedBusId;
+  final String? boardingStopId;
+  final String? driverLoginId;
+  final bool driverCredentialsLocked;
 
   const AppUser({
     required this.id,
     required this.email,
+    this.phone,
     required this.fullName,
     required this.role,
     this.avatarUrl,
-    this.universityId = 'uni-fast-isb',
-    this.universityName = 'FAST-NUCES Islamabad',
+    this.universityId = '11111111-1111-4111-8111-111111111111',
+    this.universityName = 'COMSATS University Islamabad, Wah Campus',
     this.mustChangePassword = false,
     this.isActive = true,
     this.tempExpiresAt,
     this.orgName,
+    this.assignedBusId,
+    this.boardingStopId,
+    this.driverLoginId,
+    this.driverCredentialsLocked = false,
   });
 
   bool get isAdmin => role == UserRole.admin && isActive && !mustChangePassword;
+  bool get isDriver => role == UserRole.driver && isActive;
+  bool get isStudent => role == UserRole.user && isActive;
 
   AppUser copyWith({
     String? id,
     String? email,
+    String? phone,
     String? fullName,
     UserRole? role,
     String? avatarUrl,
@@ -301,10 +352,15 @@ class AppUser {
     bool? isActive,
     DateTime? tempExpiresAt,
     String? orgName,
+    String? assignedBusId,
+    String? boardingStopId,
+    String? driverLoginId,
+    bool? driverCredentialsLocked,
   }) {
     return AppUser(
       id: id ?? this.id,
       email: email ?? this.email,
+      phone: phone ?? this.phone,
       fullName: fullName ?? this.fullName,
       role: role ?? this.role,
       avatarUrl: avatarUrl ?? this.avatarUrl,
@@ -314,49 +370,66 @@ class AppUser {
       isActive: isActive ?? this.isActive,
       tempExpiresAt: tempExpiresAt ?? this.tempExpiresAt,
       orgName: orgName ?? this.orgName,
+      assignedBusId: assignedBusId ?? this.assignedBusId,
+      boardingStopId: boardingStopId ?? this.boardingStopId,
+      driverLoginId: driverLoginId ?? this.driverLoginId,
+      driverCredentialsLocked:
+          driverCredentialsLocked ?? this.driverCredentialsLocked,
     );
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'id': id,
         'email': email,
+        if (phone != null) 'phone': phone,
         'full_name': fullName,
-        'role': role == UserRole.admin ? 'admin' : 'user',
+        'role': role.toDbString(),
         'avatar_url': avatarUrl,
         'university_id': universityId,
+        'org_id': universityId,
         'university_name': universityName,
         'must_change_password': mustChangePassword,
         'is_active': isActive,
         if (tempExpiresAt != null)
           'temp_expires_at': tempExpiresAt!.toIso8601String(),
         if (orgName != null) 'org_name': orgName,
+        if (assignedBusId != null) 'assigned_bus_id': assignedBusId,
+        if (boardingStopId != null) 'boarding_stop_id': boardingStopId,
+        if (driverLoginId != null) 'driver_login_id': driverLoginId,
+        'driver_credentials_locked': driverCredentialsLocked,
       };
 
   factory AppUser.fromJson(Map<String, dynamic> json) {
-    final roleStr = (json['role'] as String?)?.toLowerCase() ?? 'user';
+    final roleStr = (json['role'] as String?)?.toLowerCase() ?? 'student';
     String uniName =
         (json['university_name'] ??
                 json['universityName'] ??
                 json['org_name'] ??
                 '')
             .toString();
+    if (uniName.isEmpty && json['organizations'] is Map) {
+      uniName = ((json['organizations'] as Map)['name'] ?? '').toString();
+    }
     if (uniName.isEmpty && json['universities'] is Map) {
       uniName = ((json['universities'] as Map)['name'] ?? '').toString();
     }
     if (uniName.isEmpty) {
-      uniName = 'FAST-NUCES Islamabad';
+      uniName = 'COMSATS University Islamabad, Wah Campus';
     }
     final tempExpRaw = json['temp_expires_at'] ?? json['tempExpiresAt'];
+    final orgIdRaw = json['org_id'] ??
+        json['university_id'] ??
+        json['universityId'] ??
+        '11111111-1111-4111-8111-111111111111';
     return AppUser(
       id: (json['id'] ?? '').toString(),
       email: (json['email'] ?? '').toString(),
-      fullName: (json['full_name'] ?? json['fullName'] ?? 'Campus User')
+      phone: json['phone'] as String?,
+      fullName: (json['full_name'] ?? json['fullName'] ?? 'UniBus User')
           .toString(),
-      role: roleStr == 'admin' ? UserRole.admin : UserRole.user,
+      role: UserRole.fromDbString(roleStr),
       avatarUrl: json['avatar_url'] as String? ?? json['avatarUrl'] as String?,
-      universityId:
-          (json['university_id'] ?? json['universityId'] ?? 'uni-fast-isb')
-              .toString(),
+      universityId: orgIdRaw.toString(),
       universityName: uniName,
       mustChangePassword: (json['must_change_password'] ??
               json['mustChangePassword'] ??
@@ -367,6 +440,13 @@ class AppUser {
           ? DateTime.tryParse(tempExpRaw.toString())
           : null,
       orgName: (json['org_name'] ?? json['orgName']) as String?,
+      assignedBusId: (json['assigned_bus_id'] ?? json['bus_id']) as String?,
+      boardingStopId:
+          (json['boarding_stop_id'] ?? json['boardingStopId']) as String?,
+      driverLoginId:
+          (json['driver_login_id'] ?? json['login_id']) as String?,
+      driverCredentialsLocked:
+          (json['driver_credentials_locked'] ?? false) == true,
     );
   }
 }
@@ -1032,6 +1112,1037 @@ class SupportMessage {
                 (json['created_at'] ?? json['createdAt'] ?? '').toString(),
               ) ??
           DateTime.now(),
+    );
+  }
+}
+
+
+// =============================================================================
+// UNIBUS DOMAIN MODELS (Organizations, Buses, Drivers, Students, Routes, Trips)
+// =============================================================================
+
+class Organization {
+  final String id;
+  final String name;
+  final String slug;
+  final String city;
+  final String? joinCode;
+  final bool isActive;
+  final double centerLat;
+  final double centerLng;
+
+  const Organization({
+    required this.id,
+    required this.name,
+    required this.slug,
+    required this.city,
+    this.joinCode,
+    this.isActive = true,
+    this.centerLat = 33.7836,
+    this.centerLng = 72.7231,
+  });
+
+  LatLng get center => LatLng(centerLat, centerLng);
+
+  Organization copyWith({
+    String? id,
+    String? name,
+    String? slug,
+    String? city,
+    String? joinCode,
+    bool? isActive,
+    double? centerLat,
+    double? centerLng,
+  }) {
+    return Organization(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      slug: slug ?? this.slug,
+      city: city ?? this.city,
+      joinCode: joinCode ?? this.joinCode,
+      isActive: isActive ?? this.isActive,
+      centerLat: centerLat ?? this.centerLat,
+      centerLng: centerLng ?? this.centerLng,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'slug': slug,
+        'city': city,
+        if (joinCode != null) 'join_code': joinCode,
+        'is_active': isActive,
+        'center_lat': centerLat,
+        'center_lng': centerLng,
+      };
+
+  factory Organization.fromJson(Map<String, dynamic> json) {
+    final cityStr = (json['city'] ?? 'Wah Cantt').toString();
+    final isIsb = cityStr.toLowerCase().contains('islamabad');
+    return Organization(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      slug: (json['slug'] ?? '').toString(),
+      city: cityStr,
+      joinCode: (json['join_code'] ?? json['joinCode']) as String?,
+      isActive: (json['is_active'] ?? json['isActive'] ?? true) != false,
+      centerLat: (json['center_lat'] as num?)?.toDouble() ??
+          (isIsb ? 33.6565 : 33.7836),
+      centerLng: (json['center_lng'] as num?)?.toDouble() ??
+          (isIsb ? 73.0155 : 72.7231),
+    );
+  }
+}
+
+class DriverProfile {
+  final String profileId;
+  final String orgId;
+  final String fullName;
+  final String loginId;
+  final String contactPhone;
+  final String? licenseNo;
+  final String? photoUrl;
+  final bool isActive;
+  final bool credentialsLocked;
+  final DateTime? lastLoginAt;
+  final String? assignedBusId;
+  final String? assignedBusNumber;
+
+  const DriverProfile({
+    required this.profileId,
+    required this.orgId,
+    required this.fullName,
+    required this.loginId,
+    required this.contactPhone,
+    this.licenseNo,
+    this.photoUrl,
+    this.isActive = true,
+    this.credentialsLocked = false,
+    this.lastLoginAt,
+    this.assignedBusId,
+    this.assignedBusNumber,
+  });
+
+  DriverProfile copyWith({
+    String? profileId,
+    String? orgId,
+    String? fullName,
+    String? loginId,
+    String? contactPhone,
+    String? licenseNo,
+    String? photoUrl,
+    bool? isActive,
+    bool? credentialsLocked,
+    DateTime? lastLoginAt,
+    String? assignedBusId,
+    String? assignedBusNumber,
+    bool clearAssignedBus = false,
+  }) {
+    return DriverProfile(
+      profileId: profileId ?? this.profileId,
+      orgId: orgId ?? this.orgId,
+      fullName: fullName ?? this.fullName,
+      loginId: loginId ?? this.loginId,
+      contactPhone: contactPhone ?? this.contactPhone,
+      licenseNo: licenseNo ?? this.licenseNo,
+      photoUrl: photoUrl ?? this.photoUrl,
+      isActive: isActive ?? this.isActive,
+      credentialsLocked: credentialsLocked ?? this.credentialsLocked,
+      lastLoginAt: lastLoginAt ?? this.lastLoginAt,
+      assignedBusId:
+          clearAssignedBus ? null : (assignedBusId ?? this.assignedBusId),
+      assignedBusNumber: clearAssignedBus
+          ? null
+          : (assignedBusNumber ?? this.assignedBusNumber),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'profile_id': profileId,
+        'org_id': orgId,
+        'full_name': fullName,
+        'login_id': loginId,
+        'contact_phone': contactPhone,
+        'license_no': licenseNo,
+        'photo_url': photoUrl,
+        'is_active': isActive,
+        'credentials_locked': credentialsLocked,
+        if (lastLoginAt != null)
+          'last_login_at': lastLoginAt!.toIso8601String(),
+        if (assignedBusId != null) 'assigned_bus_id': assignedBusId,
+        if (assignedBusNumber != null) 'assigned_bus_number': assignedBusNumber,
+      };
+
+  factory DriverProfile.fromJson(Map<String, dynamic> json) {
+    String nameStr =
+        (json['full_name'] ?? json['fullName'] ?? '').toString();
+    if (nameStr.isEmpty && json['profiles'] is Map) {
+      nameStr = ((json['profiles'] as Map)['full_name'] ?? '').toString();
+    }
+    if (nameStr.isEmpty) {
+      nameStr = (json['login_id'] ?? 'Driver').toString();
+    }
+    return DriverProfile(
+      profileId:
+          (json['profile_id'] ?? json['profileId'] ?? json['id'] ?? '')
+              .toString(),
+      orgId: (json['org_id'] ?? json['orgId'] ?? '').toString(),
+      fullName: nameStr,
+      loginId: (json['login_id'] ?? json['loginId'] ?? '').toString(),
+      contactPhone:
+          (json['contact_phone'] ?? json['contactPhone'] ?? '+923001234567')
+              .toString(),
+      licenseNo: (json['license_no'] ?? json['licenseNo']) as String?,
+      photoUrl: (json['photo_url'] ?? json['photoUrl']) as String?,
+      isActive: (json['is_active'] ?? json['isActive'] ?? true) != false,
+      credentialsLocked:
+          (json['credentials_locked'] ?? json['credentialsLocked'] ?? false) ==
+              true,
+      lastLoginAt: json['last_login_at'] != null
+          ? DateTime.tryParse(json['last_login_at'].toString())
+          : null,
+      assignedBusId:
+          (json['assigned_bus_id'] ?? json['assignedBusId']) as String?,
+      assignedBusNumber:
+          (json['assigned_bus_number'] ?? json['assignedBusNumber']) as String?,
+    );
+  }
+}
+
+class StudentProfile {
+  final String profileId;
+  final String orgId;
+  final String fullName;
+  final String phone;
+  final String? busId;
+  final String? busNumber;
+  final String? boardingStopId;
+  final String? boardingStopName;
+  final String status; // 'active' | 'pending' | 'removed'
+  final DateTime? busChangedAt;
+
+  const StudentProfile({
+    required this.profileId,
+    required this.orgId,
+    required this.fullName,
+    required this.phone,
+    this.busId,
+    this.busNumber,
+    this.boardingStopId,
+    this.boardingStopName,
+    this.status = 'active',
+    this.busChangedAt,
+  });
+
+  bool get canSelfChangeBus {
+    if (busChangedAt == null) return true;
+    return DateTime.now().difference(busChangedAt!).inDays >=
+        kStudentBusChangeCooldownDays;
+  }
+
+  int get cooldownDaysRemaining {
+    if (busChangedAt == null) return 0;
+    final elapsed = DateTime.now().difference(busChangedAt!).inDays;
+    final rem = kStudentBusChangeCooldownDays - elapsed;
+    return rem > 0 ? rem : 0;
+  }
+
+  StudentProfile copyWith({
+    String? profileId,
+    String? orgId,
+    String? fullName,
+    String? phone,
+    String? busId,
+    String? busNumber,
+    String? boardingStopId,
+    String? boardingStopName,
+    String? status,
+    DateTime? busChangedAt,
+  }) {
+    return StudentProfile(
+      profileId: profileId ?? this.profileId,
+      orgId: orgId ?? this.orgId,
+      fullName: fullName ?? this.fullName,
+      phone: phone ?? this.phone,
+      busId: busId ?? this.busId,
+      busNumber: busNumber ?? this.busNumber,
+      boardingStopId: boardingStopId ?? this.boardingStopId,
+      boardingStopName: boardingStopName ?? this.boardingStopName,
+      status: status ?? this.status,
+      busChangedAt: busChangedAt ?? this.busChangedAt,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'profile_id': profileId,
+        'org_id': orgId,
+        'full_name': fullName,
+        'phone': phone,
+        'bus_id': busId,
+        'bus_number': busNumber,
+        'boarding_stop_id': boardingStopId,
+        'boarding_stop_name': boardingStopName,
+        'status': status,
+        if (busChangedAt != null)
+          'bus_changed_at': busChangedAt!.toIso8601String(),
+      };
+
+  factory StudentProfile.fromJson(Map<String, dynamic> json) {
+    String nameStr =
+        (json['full_name'] ?? json['fullName'] ?? '').toString();
+    String phoneStr = (json['phone'] ?? '').toString();
+    if (json['profiles'] is Map) {
+      final p = json['profiles'] as Map;
+      if (nameStr.isEmpty) nameStr = (p['full_name'] ?? '').toString();
+      if (phoneStr.isEmpty) phoneStr = (p['phone'] ?? '').toString();
+    }
+    return StudentProfile(
+      profileId:
+          (json['profile_id'] ?? json['profileId'] ?? json['id'] ?? '')
+              .toString(),
+      orgId: (json['org_id'] ?? json['orgId'] ?? '').toString(),
+      fullName: nameStr.isEmpty ? 'Student' : nameStr,
+      phone: phoneStr.isEmpty ? '+923000000000' : phoneStr,
+      busId: (json['bus_id'] ?? json['busId']) as String?,
+      busNumber: (json['bus_number'] ?? json['busNumber']) as String?,
+      boardingStopId:
+          (json['boarding_stop_id'] ?? json['boardingStopId']) as String?,
+      boardingStopName:
+          (json['boarding_stop_name'] ?? json['boardingStopName']) as String?,
+      status: (json['status'] ?? 'active').toString(),
+      busChangedAt: json['bus_changed_at'] != null
+          ? DateTime.tryParse(json['bus_changed_at'].toString())
+          : null,
+    );
+  }
+}
+
+class RouteStop {
+  final String id;
+  final String orgId;
+  final String routeId;
+  final String name;
+  final double lat;
+  final double lng;
+  final int seq;
+  final int offsetMin;
+  final int? inboundOffsetMin;
+  final int dwellSec;
+  final bool isTerminal;
+
+  const RouteStop({
+    required this.id,
+    required this.orgId,
+    required this.routeId,
+    required this.name,
+    required this.lat,
+    required this.lng,
+    required this.seq,
+    this.offsetMin = 0,
+    this.inboundOffsetMin,
+    this.dwellSec = kDefaultStopDwellSec,
+    this.isTerminal = false,
+  });
+
+  LatLng get latLng => LatLng(lat, lng);
+  GeoPoint get geoPoint => GeoPoint(lat, lng);
+
+  EtaStopInput toEtaInput() => EtaStopInput(
+        id: id,
+        name: name,
+        point: geoPoint,
+        seq: seq,
+        offsetMin: offsetMin,
+        inboundOffsetMin: inboundOffsetMin,
+        dwellSec: dwellSec,
+        isTerminal: isTerminal,
+      );
+
+  RouteStop copyWith({
+    String? id,
+    String? orgId,
+    String? routeId,
+    String? name,
+    double? lat,
+    double? lng,
+    int? seq,
+    int? offsetMin,
+    int? inboundOffsetMin,
+    int? dwellSec,
+    bool? isTerminal,
+  }) {
+    return RouteStop(
+      id: id ?? this.id,
+      orgId: orgId ?? this.orgId,
+      routeId: routeId ?? this.routeId,
+      name: name ?? this.name,
+      lat: lat ?? this.lat,
+      lng: lng ?? this.lng,
+      seq: seq ?? this.seq,
+      offsetMin: offsetMin ?? this.offsetMin,
+      inboundOffsetMin: inboundOffsetMin ?? this.inboundOffsetMin,
+      dwellSec: dwellSec ?? this.dwellSec,
+      isTerminal: isTerminal ?? this.isTerminal,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'org_id': orgId,
+        'route_id': routeId,
+        'name': name,
+        'lat': lat,
+        'lng': lng,
+        'seq': seq,
+        'offset_min': offsetMin,
+        if (inboundOffsetMin != null) 'inbound_offset_min': inboundOffsetMin,
+        'dwell_sec': dwellSec,
+        'is_terminal': isTerminal,
+      };
+
+  factory RouteStop.fromJson(Map<String, dynamic> json) {
+    return RouteStop(
+      id: (json['id'] ?? '').toString(),
+      orgId: (json['org_id'] ?? json['orgId'] ?? '').toString(),
+      routeId: (json['route_id'] ?? json['routeId'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      lat: (json['lat'] as num?)?.toDouble() ?? 33.7836,
+      lng: (json['lng'] as num?)?.toDouble() ?? 72.7231,
+      seq: (json['seq'] as num?)?.toInt() ?? 1,
+      offsetMin: (json['offset_min'] as num?)?.toInt() ??
+          (json['offsetMin'] as num?)?.toInt() ??
+          0,
+      inboundOffsetMin: (json['inbound_offset_min'] as num?)?.toInt() ??
+          (json['inboundOffsetMin'] as num?)?.toInt(),
+      dwellSec: (json['dwell_sec'] as num?)?.toInt() ??
+          (json['dwellSec'] as num?)?.toInt() ??
+          kDefaultStopDwellSec,
+      isTerminal:
+          (json['is_terminal'] ?? json['isTerminal'] ?? false) == true,
+    );
+  }
+}
+
+class BusRoute {
+  final String id;
+  final String orgId;
+  final String busId;
+  final String name;
+  final List<LatLng> geometryOutbound;
+  final List<LatLng> geometryInbound;
+  final String geometrySource; // 'recorded' | 'routed' | 'straight'
+  final List<RouteStop> stops;
+
+  const BusRoute({
+    required this.id,
+    required this.orgId,
+    required this.busId,
+    required this.name,
+    this.geometryOutbound = const <LatLng>[],
+    this.geometryInbound = const <LatLng>[],
+    this.geometrySource = 'routed',
+    this.stops = const <RouteStop>[],
+  });
+
+  List<LatLng> polylineForDirection(String direction) {
+    if (direction.toLowerCase() == 'inbound') {
+      if (geometryInbound.length >= 2) return geometryInbound;
+      if (geometryOutbound.length >= 2) {
+        return geometryOutbound.reversed.toList();
+      }
+      final sorted = List<RouteStop>.from(stops)
+        ..sort((a, b) => b.seq.compareTo(a.seq));
+      return sorted.map((s) => s.latLng).toList();
+    }
+    if (geometryOutbound.length >= 2) return geometryOutbound;
+    final sorted = List<RouteStop>.from(stops)
+      ..sort((a, b) => a.seq.compareTo(b.seq));
+    return sorted.map((s) => s.latLng).toList();
+  }
+
+  BusRoute copyWith({
+    String? id,
+    String? orgId,
+    String? busId,
+    String? name,
+    List<LatLng>? geometryOutbound,
+    List<LatLng>? geometryInbound,
+    String? geometrySource,
+    List<RouteStop>? stops,
+  }) {
+    return BusRoute(
+      id: id ?? this.id,
+      orgId: orgId ?? this.orgId,
+      busId: busId ?? this.busId,
+      name: name ?? this.name,
+      geometryOutbound: geometryOutbound ?? this.geometryOutbound,
+      geometryInbound: geometryInbound ?? this.geometryInbound,
+      geometrySource: geometrySource ?? this.geometrySource,
+      stops: stops ?? this.stops,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'org_id': orgId,
+        'bus_id': busId,
+        'name': name,
+        'geometry_outbound':
+            geometryOutbound.map((p) => [p.latitude, p.longitude]).toList(),
+        'geometry_inbound':
+            geometryInbound.map((p) => [p.latitude, p.longitude]).toList(),
+        'geometry_source': geometrySource,
+        'stops': stops.map((s) => s.toJson()).toList(),
+      };
+
+  static List<LatLng> _parseGeometry(dynamic raw) {
+    if (raw is! List) return const <LatLng>[];
+    final points = <LatLng>[];
+    for (final item in raw) {
+      if (item is List && item.length >= 2) {
+        final lat = (item[0] as num?)?.toDouble();
+        final lng = (item[1] as num?)?.toDouble();
+        if (lat != null && lng != null) {
+          points.add(LatLng(lat, lng));
+        }
+      } else if (item is Map) {
+        final lat = (item['lat'] as num?)?.toDouble();
+        final lng = (item['lng'] as num?)?.toDouble();
+        if (lat != null && lng != null) {
+          points.add(LatLng(lat, lng));
+        }
+      }
+    }
+    return points;
+  }
+
+  factory BusRoute.fromJson(
+    Map<String, dynamic> json, {
+    List<RouteStop>? stopsOverride,
+  }) {
+    List<RouteStop> parsedStops = stopsOverride ?? const <RouteStop>[];
+    if (parsedStops.isEmpty && json['route_stops'] is List) {
+      parsedStops = (json['route_stops'] as List)
+          .whereType<Map>()
+          .map((e) => RouteStop.fromJson(Map<String, dynamic>.from(e)))
+          .toList()
+        ..sort((a, b) => a.seq.compareTo(b.seq));
+    } else if (parsedStops.isEmpty && json['stops'] is List) {
+      parsedStops = (json['stops'] as List)
+          .whereType<Map>()
+          .map((e) => RouteStop.fromJson(Map<String, dynamic>.from(e)))
+          .toList()
+        ..sort((a, b) => a.seq.compareTo(b.seq));
+    }
+
+    return BusRoute(
+      id: (json['id'] ?? '').toString(),
+      orgId: (json['org_id'] ?? json['orgId'] ?? '').toString(),
+      busId: (json['bus_id'] ?? json['busId'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      geometryOutbound: _parseGeometry(
+        json['geometry_outbound'] ?? json['geometryOutbound'],
+      ),
+      geometryInbound: _parseGeometry(
+        json['geometry_inbound'] ?? json['geometryInbound'],
+      ),
+      geometrySource:
+          (json['geometry_source'] ?? json['geometrySource'] ?? 'routed')
+              .toString(),
+      stops: parsedStops,
+    );
+  }
+}
+
+class BusSchedule {
+  final String id;
+  final String orgId;
+  final String busId;
+  final String direction; // 'outbound' | 'inbound'
+  final String label;
+  final String startTime; // 'HH:mm:ss' or 'HH:mm'
+  final List<int> daysOfWeek;
+  final bool isActive;
+
+  const BusSchedule({
+    required this.id,
+    required this.orgId,
+    required this.busId,
+    required this.direction,
+    required this.label,
+    required this.startTime,
+    this.daysOfWeek = const <int>[1, 2, 3, 4, 5],
+    this.isActive = true,
+  });
+
+  String get formattedStartTime {
+    final parts = startTime.split(':');
+    if (parts.length < 2) return startTime;
+    final h = int.tryParse(parts[0]) ?? 7;
+    final m = int.tryParse(parts[1]) ?? 0;
+    final period = h >= 12 ? 'PM' : 'AM';
+    final h12 = h % 12 == 0 ? 12 : h % 12;
+    final mStr = m.toString().padLeft(2, '0');
+    return '$h12:$mStr $period';
+  }
+
+  BusSchedule copyWith({
+    String? id,
+    String? orgId,
+    String? busId,
+    String? direction,
+    String? label,
+    String? startTime,
+    List<int>? daysOfWeek,
+    bool? isActive,
+  }) {
+    return BusSchedule(
+      id: id ?? this.id,
+      orgId: orgId ?? this.orgId,
+      busId: busId ?? this.busId,
+      direction: direction ?? this.direction,
+      label: label ?? this.label,
+      startTime: startTime ?? this.startTime,
+      daysOfWeek: daysOfWeek ?? this.daysOfWeek,
+      isActive: isActive ?? this.isActive,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'org_id': orgId,
+        'bus_id': busId,
+        'direction': direction,
+        'label': label,
+        'start_time': startTime,
+        'days_of_week': daysOfWeek,
+        'is_active': isActive,
+      };
+
+  factory BusSchedule.fromJson(Map<String, dynamic> json) {
+    final rawDays = json['days_of_week'] ?? json['daysOfWeek'];
+    final days = rawDays is List
+        ? rawDays
+            .map((e) => (e as num?)?.toInt() ?? 1)
+            .toList()
+        : const <int>[1, 2, 3, 4, 5];
+    return BusSchedule(
+      id: (json['id'] ?? '').toString(),
+      orgId: (json['org_id'] ?? json['orgId'] ?? '').toString(),
+      busId: (json['bus_id'] ?? json['busId'] ?? '').toString(),
+      direction: (json['direction'] ?? 'outbound').toString(),
+      label: (json['label'] ?? 'Morning Pick-up').toString(),
+      startTime:
+          (json['start_time'] ?? json['startTime'] ?? '07:15:00').toString(),
+      daysOfWeek: days,
+      isActive: (json['is_active'] ?? json['isActive'] ?? true) != false,
+    );
+  }
+}
+
+class BusPosition {
+  final String busId;
+  final String tripId;
+  final double lat;
+  final double lng;
+  final double speedMps;
+  final double headingDeg;
+  final double accuracyM;
+  final DateTime recordedAt;
+
+  const BusPosition({
+    required this.busId,
+    required this.tripId,
+    required this.lat,
+    required this.lng,
+    this.speedMps = 8.5,
+    this.headingDeg = 0.0,
+    this.accuracyM = 6.0,
+    required this.recordedAt,
+  });
+
+  LatLng get latLng => LatLng(lat, lng);
+  GeoPoint get geoPoint => GeoPoint(lat, lng);
+  double get speedKmh => speedMps * 3.6;
+
+  BusPosition copyWith({
+    String? busId,
+    String? tripId,
+    double? lat,
+    double? lng,
+    double? speedMps,
+    double? headingDeg,
+    double? accuracyM,
+    DateTime? recordedAt,
+  }) {
+    return BusPosition(
+      busId: busId ?? this.busId,
+      tripId: tripId ?? this.tripId,
+      lat: lat ?? this.lat,
+      lng: lng ?? this.lng,
+      speedMps: speedMps ?? this.speedMps,
+      headingDeg: headingDeg ?? this.headingDeg,
+      accuracyM: accuracyM ?? this.accuracyM,
+      recordedAt: recordedAt ?? this.recordedAt,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'bus_id': busId,
+        'trip_id': tripId,
+        'lat': lat,
+        'lng': lng,
+        'speed_mps': speedMps,
+        'heading_deg': headingDeg,
+        'accuracy_m': accuracyM,
+        'recorded_at': recordedAt.toIso8601String(),
+      };
+
+  factory BusPosition.fromJson(Map<String, dynamic> json) {
+    return BusPosition(
+      busId: (json['bus_id'] ?? json['busId'] ?? '').toString(),
+      tripId: (json['trip_id'] ?? json['tripId'] ?? '').toString(),
+      lat: (json['lat'] as num?)?.toDouble() ?? 33.7836,
+      lng: (json['lng'] as num?)?.toDouble() ?? 72.7231,
+      speedMps: (json['speed_mps'] as num?)?.toDouble() ??
+          (json['speedMps'] as num?)?.toDouble() ??
+          0.0,
+      headingDeg: (json['heading_deg'] as num?)?.toDouble() ??
+          (json['headingDeg'] as num?)?.toDouble() ??
+          0.0,
+      accuracyM: (json['accuracy_m'] as num?)?.toDouble() ??
+          (json['accuracyM'] as num?)?.toDouble() ??
+          8.0,
+      recordedAt: DateTime.tryParse(
+                (json['recorded_at'] ?? json['recordedAt'] ?? '').toString(),
+              ) ??
+          DateTime.now(),
+    );
+  }
+}
+
+class BusTrip {
+  final String id;
+  final String orgId;
+  final String busId;
+  final String driverId;
+  final String routeId;
+  final String? scheduleId;
+  final String direction; // 'outbound' | 'inbound'
+  final String status; // 'active' | 'completed' | 'cancelled'
+  final DateTime startedAt;
+  final DateTime? endedAt;
+  final double? lastLat;
+  final double? lastLng;
+  final double? lastSpeedMps;
+  final double? lastHeadingDeg;
+  final DateTime? lastHeartbeatAt;
+  final int currentStopSeq;
+  final int reportedDelayMinutes;
+  final String? delayReason;
+  final Set<String> arrivedStopIds;
+
+  const BusTrip({
+    required this.id,
+    required this.orgId,
+    required this.busId,
+    required this.driverId,
+    required this.routeId,
+    this.scheduleId,
+    this.direction = 'outbound',
+    this.status = 'active',
+    required this.startedAt,
+    this.endedAt,
+    this.lastLat,
+    this.lastLng,
+    this.lastSpeedMps,
+    this.lastHeadingDeg,
+    this.lastHeartbeatAt,
+    this.currentStopSeq = 0,
+    this.reportedDelayMinutes = 0,
+    this.delayReason,
+    this.arrivedStopIds = const <String>{},
+  });
+
+  bool get isActive => status == 'active';
+
+  GeoPoint? get lastGeoPoint =>
+      (lastLat != null && lastLng != null) ? GeoPoint(lastLat!, lastLng!) : null;
+
+  LatLng? get lastLatLng =>
+      (lastLat != null && lastLng != null) ? LatLng(lastLat!, lastLng!) : null;
+
+  BusTrip copyWith({
+    String? id,
+    String? orgId,
+    String? busId,
+    String? driverId,
+    String? routeId,
+    String? scheduleId,
+    String? direction,
+    String? status,
+    DateTime? startedAt,
+    DateTime? endedAt,
+    double? lastLat,
+    double? lastLng,
+    double? lastSpeedMps,
+    double? lastHeadingDeg,
+    DateTime? lastHeartbeatAt,
+    int? currentStopSeq,
+    int? reportedDelayMinutes,
+    String? delayReason,
+    Set<String>? arrivedStopIds,
+  }) {
+    return BusTrip(
+      id: id ?? this.id,
+      orgId: orgId ?? this.orgId,
+      busId: busId ?? this.busId,
+      driverId: driverId ?? this.driverId,
+      routeId: routeId ?? this.routeId,
+      scheduleId: scheduleId ?? this.scheduleId,
+      direction: direction ?? this.direction,
+      status: status ?? this.status,
+      startedAt: startedAt ?? this.startedAt,
+      endedAt: endedAt ?? this.endedAt,
+      lastLat: lastLat ?? this.lastLat,
+      lastLng: lastLng ?? this.lastLng,
+      lastSpeedMps: lastSpeedMps ?? this.lastSpeedMps,
+      lastHeadingDeg: lastHeadingDeg ?? this.lastHeadingDeg,
+      lastHeartbeatAt: lastHeartbeatAt ?? this.lastHeartbeatAt,
+      currentStopSeq: currentStopSeq ?? this.currentStopSeq,
+      reportedDelayMinutes: reportedDelayMinutes ?? this.reportedDelayMinutes,
+      delayReason: delayReason ?? this.delayReason,
+      arrivedStopIds: arrivedStopIds ?? this.arrivedStopIds,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'org_id': orgId,
+        'bus_id': busId,
+        'driver_id': driverId,
+        'route_id': routeId,
+        if (scheduleId != null) 'schedule_id': scheduleId,
+        'direction': direction,
+        'status': status,
+        'started_at': startedAt.toIso8601String(),
+        if (endedAt != null) 'ended_at': endedAt!.toIso8601String(),
+        if (lastLat != null) 'last_lat': lastLat,
+        if (lastLng != null) 'last_lng': lastLng,
+        if (lastSpeedMps != null) 'last_speed_mps': lastSpeedMps,
+        if (lastHeadingDeg != null) 'last_heading_deg': lastHeadingDeg,
+        if (lastHeartbeatAt != null)
+          'last_heartbeat_at': lastHeartbeatAt!.toIso8601String(),
+        'current_stop_seq': currentStopSeq,
+        'reported_delay_minutes': reportedDelayMinutes,
+        if (delayReason != null) 'delay_reason': delayReason,
+      };
+
+  factory BusTrip.fromJson(Map<String, dynamic> json) {
+    return BusTrip(
+      id: (json['id'] ?? '').toString(),
+      orgId: (json['org_id'] ?? json['orgId'] ?? '').toString(),
+      busId: (json['bus_id'] ?? json['busId'] ?? '').toString(),
+      driverId: (json['driver_id'] ?? json['driverId'] ?? '').toString(),
+      routeId: (json['route_id'] ?? json['routeId'] ?? '').toString(),
+      scheduleId: (json['schedule_id'] ?? json['scheduleId']) as String?,
+      direction: (json['direction'] ?? 'outbound').toString(),
+      status: (json['status'] ?? 'active').toString(),
+      startedAt: DateTime.tryParse(
+                (json['started_at'] ?? json['startedAt'] ?? '').toString(),
+              ) ??
+          DateTime.now(),
+      endedAt: json['ended_at'] != null
+          ? DateTime.tryParse(json['ended_at'].toString())
+          : null,
+      lastLat: (json['last_lat'] as num?)?.toDouble() ??
+          (json['lastLat'] as num?)?.toDouble(),
+      lastLng: (json['last_lng'] as num?)?.toDouble() ??
+          (json['lastLng'] as num?)?.toDouble(),
+      lastSpeedMps: (json['last_speed_mps'] as num?)?.toDouble() ??
+          (json['lastSpeedMps'] as num?)?.toDouble(),
+      lastHeadingDeg: (json['last_heading_deg'] as num?)?.toDouble() ??
+          (json['lastHeadingDeg'] as num?)?.toDouble(),
+      lastHeartbeatAt: json['last_heartbeat_at'] != null
+          ? DateTime.tryParse(json['last_heartbeat_at'].toString())
+          : null,
+      currentStopSeq: (json['current_stop_seq'] as num?)?.toInt() ?? 0,
+      reportedDelayMinutes:
+          (json['reported_delay_minutes'] as num?)?.toInt() ?? 0,
+      delayReason: json['delay_reason'] as String?,
+    );
+  }
+}
+
+class Bus {
+  final String id;
+  final String orgId;
+  final String busNumber; // normalized UPPERCASE alphanumeric 1..10
+  final String numberPlate;
+  final int capacity;
+  final String status; // 'active' | 'inactive' | 'maintenance'
+  final String? assignedDriverId;
+  final String? assignedDriverName;
+  final String? assignedDriverPhone;
+  final String? notes;
+
+  const Bus({
+    required this.id,
+    required this.orgId,
+    required this.busNumber,
+    required this.numberPlate,
+    this.capacity = 50,
+    this.status = 'active',
+    this.assignedDriverId,
+    this.assignedDriverName,
+    this.assignedDriverPhone,
+    this.notes,
+  });
+
+  String get displayLabel => 'Bus $busNumber';
+
+  Bus copyWith({
+    String? id,
+    String? orgId,
+    String? busNumber,
+    String? numberPlate,
+    int? capacity,
+    String? status,
+    String? assignedDriverId,
+    String? assignedDriverName,
+    String? assignedDriverPhone,
+    String? notes,
+    bool clearDriver = false,
+  }) {
+    return Bus(
+      id: id ?? this.id,
+      orgId: orgId ?? this.orgId,
+      busNumber: busNumber ?? this.busNumber,
+      numberPlate: numberPlate ?? this.numberPlate,
+      capacity: capacity ?? this.capacity,
+      status: status ?? this.status,
+      assignedDriverId:
+          clearDriver ? null : (assignedDriverId ?? this.assignedDriverId),
+      assignedDriverName:
+          clearDriver ? null : (assignedDriverName ?? this.assignedDriverName),
+      assignedDriverPhone:
+          clearDriver ? null : (assignedDriverPhone ?? this.assignedDriverPhone),
+      notes: notes ?? this.notes,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'org_id': orgId,
+        'bus_number': busNumber,
+        'number_plate': numberPlate,
+        'capacity': capacity,
+        'status': status,
+        'assigned_driver_id': assignedDriverId,
+        'assigned_driver_name': assignedDriverName,
+        'assigned_driver_phone': assignedDriverPhone,
+        'notes': notes,
+      };
+
+  factory Bus.fromJson(Map<String, dynamic> json) {
+    return Bus(
+      id: (json['id'] ?? '').toString(),
+      orgId: (json['org_id'] ?? json['orgId'] ?? '').toString(),
+      busNumber: (json['bus_number'] ?? json['busNumber'] ?? '')
+          .toString()
+          .toUpperCase(),
+      numberPlate: (json['number_plate'] ?? json['numberPlate'] ?? '')
+          .toString()
+          .toUpperCase(),
+      capacity: (json['capacity'] as num?)?.toInt() ?? 50,
+      status: (json['status'] ?? 'active').toString(),
+      assignedDriverId:
+          (json['assigned_driver_id'] ?? json['assignedDriverId']) as String?,
+      assignedDriverName:
+          (json['assigned_driver_name'] ?? json['assignedDriverName'])
+              as String?,
+      assignedDriverPhone:
+          (json['assigned_driver_phone'] ?? json['assignedDriverPhone'])
+              as String?,
+      notes: json['notes'] as String?,
+    );
+  }
+}
+
+class AppNotification {
+  final String id;
+  final String orgId;
+  final String? recipientId;
+  final String? busId;
+  final String audience; // 'admin' | 'bus_students' | 'user'
+  final String kind; // 'trip_started' | 'approaching_stop' | 'arrived_stop' | 'delay' | 'trip_ended'
+  final String title;
+  final String body;
+  final DateTime createdAt;
+  final DateTime? readAt;
+
+  const AppNotification({
+    required this.id,
+    required this.orgId,
+    this.recipientId,
+    this.busId,
+    this.audience = 'bus_students',
+    this.kind = 'trip_started',
+    required this.title,
+    required this.body,
+    required this.createdAt,
+    this.readAt,
+  });
+
+  bool get isRead => readAt != null;
+
+  AppNotification copyWith({DateTime? readAt}) {
+    return AppNotification(
+      id: id,
+      orgId: orgId,
+      recipientId: recipientId,
+      busId: busId,
+      audience: audience,
+      kind: kind,
+      title: title,
+      body: body,
+      createdAt: createdAt,
+      readAt: readAt ?? this.readAt,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'org_id': orgId,
+        'recipient_id': recipientId,
+        'bus_id': busId,
+        'audience': audience,
+        'kind': kind,
+        'title': title,
+        'body': body,
+        'created_at': createdAt.toIso8601String(),
+        if (readAt != null) 'read_at': readAt!.toIso8601String(),
+      };
+
+  factory AppNotification.fromJson(Map<String, dynamic> json) {
+    return AppNotification(
+      id: (json['id'] ?? '').toString(),
+      orgId: (json['org_id'] ?? json['orgId'] ?? '').toString(),
+      recipientId:
+          (json['recipient_id'] ?? json['recipientId']) as String?,
+      busId: (json['bus_id'] ?? json['busId']) as String?,
+      audience: (json['audience'] ?? 'bus_students').toString(),
+      kind: (json['kind'] ?? 'trip_started').toString(),
+      title: (json['title'] ?? '').toString(),
+      body: (json['body'] ?? '').toString(),
+      createdAt: DateTime.tryParse(
+                (json['created_at'] ?? json['createdAt'] ?? '').toString(),
+              ) ??
+          DateTime.now(),
+      readAt: json['read_at'] != null
+          ? DateTime.tryParse(json['read_at'].toString())
+          : null,
     );
   }
 }

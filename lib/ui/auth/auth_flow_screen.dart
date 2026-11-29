@@ -2,12 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/constants.dart';
 import '../../state/controllers.dart';
 import '../intro/widgets/pastel_wave_backdrop.dart';
 import '../theme/campus_theme.dart';
 import 'register_university_screen.dart';
 import 'welcome_screen.dart';
 import 'widgets/auth_components.dart';
+
+export 'student_onboarding_screen.dart';
 
 enum AuthEntryView {
   welcome,
@@ -50,6 +53,14 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
   final _passwordCtrl = TextEditingController();
   final _confirmPasswordCtrl = TextEditingController();
   final _resetEmailCtrl = TextEditingController();
+
+  // UniBus Student Phone + OTP & Driver Login ID controllers
+  final _phoneCtrl = TextEditingController();
+  final _otpCtrl = TextEditingController();
+  final _driverLoginIdCtrl = TextEditingController();
+  String _selectedCountryCode = kDefaultCountryCode;
+  final bool _studentUseEmail = false;
+  bool _otpCodeSent = false;
 
   bool _obscurePassword = true;
   bool _obscureConfirm = true;
@@ -94,6 +105,9 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
     _passwordCtrl.dispose();
     _confirmPasswordCtrl.dispose();
     _resetEmailCtrl.dispose();
+    _phoneCtrl.dispose();
+    _otpCtrl.dispose();
+    _driverLoginIdCtrl.dispose();
     super.dispose();
   }
 
@@ -135,10 +149,56 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
   Future<void> _submitLogin() async {
     _clearErrors();
     final auth = context.read<AuthController>();
+    auth.setKeepMeSignedIn(_rememberMe);
+
+    if (_selectedRole == UserRole.driver) {
+      final err = await auth.signInDriver(
+        _driverLoginIdCtrl.text,
+        _passwordCtrl.text,
+      );
+      if (err != null && mounted) {
+        setState(() => _errorShakeCount++);
+      }
+      return;
+    }
+
+    if (_selectedRole == UserRole.user && !_studentUseEmail && _emailCtrl.text.trim().isEmpty) {
+      await _submitStudentPhoneOtp(isNewStudent: false);
+      return;
+    }
+
     final err = await auth.signIn(
       _emailCtrl.text,
       _passwordCtrl.text,
       adminPortal: _selectedRole == UserRole.admin,
+    );
+    if (err != null && mounted) {
+      setState(() => _errorShakeCount++);
+    }
+  }
+
+  Future<void> _submitStudentPhoneOtp({required bool isNewStudent}) async {
+    _clearErrors();
+    final auth = context.read<AuthController>();
+    auth.setKeepMeSignedIn(_rememberMe);
+
+    if (!_otpCodeSent) {
+      final err = await auth.requestStudentOtp(
+        _phoneCtrl.text,
+        countryCode: _selectedCountryCode,
+      );
+      if (!mounted) return;
+      if (err != null) {
+        setState(() => _errorShakeCount++);
+      } else {
+        setState(() => _otpCodeSent = true);
+      }
+      return;
+    }
+
+    final err = await auth.verifyStudentOtp(
+      _otpCtrl.text,
+      isNewStudent: isNewStudent,
     );
     if (err != null && mounted) {
       setState(() => _errorShakeCount++);
@@ -284,6 +344,7 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
     bool reduceMotion,
   ) {
     final isAdmin = _selectedRole == UserRole.admin;
+    final isDriver = _selectedRole == UserRole.driver;
     final accent = CampusColors.roleAccent(_selectedRole);
     final activeError = _localError ?? auth.error;
     final animDuration =
@@ -302,7 +363,9 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
         Text(
           isAdmin
               ? 'Sign in with your verified university admin credentials.'
-              : 'Ready to find your way? Your campus route is right here.',
+              : (isDriver
+                  ? 'Sign in with your Admin-assigned Driver Login ID & password.'
+                  : 'Track your assigned university bus with live stop-by-stop ETAs.'),
           style: Theme.of(context).textTheme.bodyMedium,
         ),
         const SizedBox(height: 16),
@@ -312,46 +375,224 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
         ),
         _buildErrorBanner(activeError),
         const SizedBox(height: 16),
-        LabeledInputField(
-          fieldKey: const Key('login_email_field'),
-          label: isAdmin ? 'Official email' : 'Email',
-          hintText: isAdmin
-              ? 'focal.person@university.edu.pk'
-              : 'ayesha.malik@university.edu.pk',
-          icon: Icons.mail_outline_rounded,
-          controller: _emailCtrl,
-          accentColor: accent,
-          keyboardType: TextInputType.emailAddress,
-          textInputAction: TextInputAction.next,
-          autofillHints: const <String>[AutofillHints.username, AutofillHints.email],
-          onChanged: (_) => _clearErrors(),
-        ),
-        const SizedBox(height: 14),
-        LabeledInputField(
-          fieldKey: const Key('login_password_field'),
-          label: 'Password',
-          hintText: 'Enter your password',
-          icon: Icons.lock_outline_rounded,
-          controller: _passwordCtrl,
-          accentColor: accent,
-          obscureText: _obscurePassword,
-          textInputAction: TextInputAction.done,
-          autofillHints: const <String>[AutofillHints.password],
-          onChanged: (_) => _clearErrors(),
-          onSubmitted: (_) => _submitLogin(),
-          suffixIcon: IconButton(
-            onPressed: () =>
-                setState(() => _obscurePassword = !_obscurePassword),
-            tooltip: _obscurePassword ? 'Show password' : 'Hide password',
-            icon: Icon(
-              _obscurePassword
-                  ? Icons.visibility_outlined
-                  : Icons.visibility_off_outlined,
-              size: 20,
-              color: CampusColors.blueSlate,
+        if (isDriver) ...<Widget>[
+          LabeledInputField(
+            fieldKey: const Key('login_driver_id_field'),
+            label: 'Driver Login ID',
+            hintText: 'tariq.bus12',
+            icon: Icons.badge_outlined,
+            controller: _driverLoginIdCtrl,
+            accentColor: accent,
+            keyboardType: TextInputType.text,
+            textInputAction: TextInputAction.next,
+            helperText: 'Demo Driver IDs: tariq.bus12, sajjad.bus7b, abbas.bus3a',
+            onChanged: (_) => _clearErrors(),
+          ),
+          const SizedBox(height: 14),
+          LabeledInputField(
+            fieldKey: const Key('login_password_field'),
+            label: 'Password',
+            hintText: 'Enter your assigned driver password',
+            icon: Icons.lock_outline_rounded,
+            controller: _passwordCtrl,
+            accentColor: accent,
+            obscureText: _obscurePassword,
+            textInputAction: TextInputAction.done,
+            onChanged: (_) => _clearErrors(),
+            onSubmitted: (_) => _submitLogin(),
+            suffixIcon: IconButton(
+              onPressed: () =>
+                  setState(() => _obscurePassword = !_obscurePassword),
+              tooltip: _obscurePassword ? 'Show password' : 'Hide password',
+              icon: Icon(
+                _obscurePassword
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
+                size: 20,
+                color: CampusColors.blueSlate,
+              ),
             ),
           ),
-        ),
+        ] else ...<Widget>[
+          if (!isAdmin) ...<Widget>[
+            // Quick Student Phone + 6-digit OTP verification card
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: CampusColors.lavenderVeil.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: CampusColors.amethyst.withValues(alpha: 0.25),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      const Icon(
+                        Icons.sms_outlined,
+                        size: 17,
+                        color: CampusColors.amethyst,
+                      ),
+                      const SizedBox(width: 6),
+                      const Expanded(
+                        child: Text(
+                          'Student Phone + 6-Digit OTP',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: CampusColors.spaceIndigo,
+                          ),
+                        ),
+                      ),
+                      DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          key: const Key('student_country_picker'),
+                          value: _selectedCountryCode,
+                          isDense: true,
+                          items: kAllowedCountryCodes
+                              .map(
+                                (cc) => DropdownMenuItem<String>(
+                                  value: cc,
+                                  child: Text(
+                                    cc,
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) {
+                              setState(() => _selectedCountryCode = v);
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  LabeledInputField(
+                    fieldKey: const Key('login_phone_field'),
+                    label: 'Mobile phone number',
+                    hintText: '0300 1234567',
+                    icon: Icons.phone_android_rounded,
+                    controller: _phoneCtrl,
+                    accentColor: accent,
+                    keyboardType: TextInputType.phone,
+                    onChanged: (_) => _clearErrors(),
+                  ),
+                  if (_otpCodeSent) ...<Widget>[
+                    const SizedBox(height: 10),
+                    LabeledInputField(
+                      fieldKey: const Key('login_otp_field'),
+                      label: '6-digit verification code',
+                      hintText: '123456 (any 6 digits except 000000 in demo)',
+                      icon: Icons.pin_outlined,
+                      controller: _otpCtrl,
+                      accentColor: accent,
+                      keyboardType: TextInputType.number,
+                      maxLength: 6,
+                      onChanged: (_) => _clearErrors(),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          key: const Key('login_phone_otp_btn'),
+                          onPressed: auth.busy
+                              ? null
+                              : () => _submitStudentPhoneOtp(
+                                    isNewStudent: false,
+                                  ),
+                          icon: Icon(
+                            _otpCodeSent
+                                ? Icons.verified_outlined
+                                : Icons.send_to_mobile_rounded,
+                            size: 17,
+                          ),
+                          label: Text(
+                            _otpCodeSent
+                                ? 'Verify OTP & Sign in'
+                                : 'Send 6-Digit OTP',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (_otpCodeSent) ...<Widget>[
+                        const SizedBox(width: 8),
+                        TextButton(
+                          key: const Key('login_otp_onboarding_btn'),
+                          onPressed: auth.busy
+                              ? null
+                              : () => _submitStudentPhoneOtp(
+                                    isNewStudent: true,
+                                  ),
+                          child: const Text(
+                            'New Student Setup',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          LabeledInputField(
+            fieldKey: const Key('login_email_field'),
+            label: isAdmin ? 'Official email' : 'Email',
+            hintText: isAdmin
+                ? 'focal.person@university.edu.pk'
+                : 'ayesha.malik@university.edu.pk',
+            icon: Icons.mail_outline_rounded,
+            controller: _emailCtrl,
+            accentColor: accent,
+            keyboardType: TextInputType.emailAddress,
+            textInputAction: TextInputAction.next,
+            autofillHints: const <String>[AutofillHints.username, AutofillHints.email],
+            onChanged: (_) => _clearErrors(),
+          ),
+          const SizedBox(height: 14),
+          LabeledInputField(
+            fieldKey: const Key('login_password_field'),
+            label: 'Password',
+            hintText: 'Enter your password',
+            icon: Icons.lock_outline_rounded,
+            controller: _passwordCtrl,
+            accentColor: accent,
+            obscureText: _obscurePassword,
+            textInputAction: TextInputAction.done,
+            autofillHints: const <String>[AutofillHints.password],
+            onChanged: (_) => _clearErrors(),
+            onSubmitted: (_) => _submitLogin(),
+            suffixIcon: IconButton(
+              onPressed: () =>
+                  setState(() => _obscurePassword = !_obscurePassword),
+              tooltip: _obscurePassword ? 'Show password' : 'Hide password',
+              icon: Icon(
+                _obscurePassword
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
+                size: 20,
+                color: CampusColors.blueSlate,
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 6),
         Wrap(
           alignment: WrapAlignment.spaceBetween,
@@ -370,6 +611,7 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
                       width: 24,
                       height: 24,
                       child: Checkbox(
+                        key: const Key('keep_me_signed_in_checkbox'),
                         value: _rememberMe,
                         onChanged: (v) =>
                             setState(() => _rememberMe = v ?? true),
@@ -385,7 +627,7 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
                     ),
                     const SizedBox(width: 8),
                     const Text(
-                      'Remember me',
+                      'Keep me signed in',
                       style: TextStyle(
                         fontSize: 13.5,
                         color: CampusColors.spaceIndigo,
@@ -395,31 +637,34 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
                 ),
               ),
             ),
-            TextButton(
-              onPressed: () => isAdmin
-                  ? _switchView(AuthEntryView.registerUniversity)
-                  : _switchView(AuthEntryView.resetPassword),
-              style: TextButton.styleFrom(
-                minimumSize: const Size(48, 48),
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                foregroundColor: accent,
-              ),
-              child: Text(
-                isAdmin
-                    ? 'Contact support to reset admin credentials'
-                    : 'Forgot password?',
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
+            if (!isDriver)
+              TextButton(
+                onPressed: () => isAdmin
+                    ? _switchView(AuthEntryView.registerUniversity)
+                    : _switchView(AuthEntryView.resetPassword),
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  foregroundColor: accent,
+                ),
+                child: Text(
+                  isAdmin
+                      ? 'Contact support to reset admin credentials'
+                      : 'Forgot password?',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
-            ),
           ],
         ),
         const SizedBox(height: 8),
         AuthGradientPillButton(
           key: const Key('login_submit_button'),
-          label: isAdmin ? 'Sign in as Admin' : 'Sign in',
+          label: isAdmin
+              ? 'Sign in as Admin'
+              : (isDriver ? 'Sign in as Driver' : 'Sign in'),
           loadingLabel: 'Signing in…',
           role: _selectedRole,
           loading: auth.busy,
@@ -427,102 +672,136 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
         ),
         AnimatedSwitcher(
           duration: animDuration,
-          child: !isAdmin
-              ? Column(
-                  key: const ValueKey('user_login_extras'),
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    const SizedBox(height: 16),
-                    _buildDividerLabel('or'),
-                    const SizedBox(height: 14),
-                    GoogleAuthButton(
-                      key: const Key('login_google_button'),
-                      label: 'Continue with Google',
-                      loading: auth.busy,
-                      onPressed: _submitGoogle,
+          child: isDriver
+              ? Padding(
+                  key: const ValueKey('driver_login_extras'),
+                  padding: const EdgeInsets.only(top: 14),
+                  child: Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: CampusColors.lavenderVeil.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(14),
                     ),
-                    const SizedBox(height: 14),
-                    _buildFooterSwitch(
-                      prompt: 'New here?',
-                      actionLabel: 'Create account',
-                      actionKey: const Key('login_create_account_link'),
-                      accent: accent,
-                      onTap: () => _switchView(AuthEntryView.signUp),
-                    ),
-                  ],
-                )
-              : Column(
-                  key: const ValueKey('admin_login_extras'),
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    const SizedBox(height: 16),
-                    Container(
-                      key: const Key('admin_provisioned_info_banner'),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
-                      ),
-                      decoration: BoxDecoration(
-                        color: CampusColors.deepNavy.withValues(alpha: 0.06),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: CampusColors.deepNavy.withValues(alpha: 0.16),
+                    child: const Row(
+                      children: <Widget>[
+                        Icon(
+                          Icons.lock_person_outlined,
+                          size: 18,
+                          color: CampusColors.spaceIndigo,
                         ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          const Row(
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Driver credentials are created and controlled exclusively by your University Transport Admin.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: CampusColors.spaceIndigo,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : (!isAdmin
+                  ? Column(
+                      key: const ValueKey('user_login_extras'),
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        const SizedBox(height: 16),
+                        _buildDividerLabel('or'),
+                        const SizedBox(height: 14),
+                        GoogleAuthButton(
+                          key: const Key('login_google_button'),
+                          label: 'Continue with Google',
+                          loading: auth.busy,
+                          onPressed: _submitGoogle,
+                        ),
+                        const SizedBox(height: 14),
+                        _buildFooterSwitch(
+                          prompt: 'New here?',
+                          actionLabel: 'Create account',
+                          actionKey: const Key('login_create_account_link'),
+                          accent: accent,
+                          onTap: () => _switchView(AuthEntryView.signUp),
+                        ),
+                      ],
+                    )
+                  : Column(
+                      key: const ValueKey('admin_login_extras'),
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        const SizedBox(height: 16),
+                        Container(
+                          key: const Key('admin_provisioned_info_banner'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                          decoration: BoxDecoration(
+                            color:
+                                CampusColors.deepNavy.withValues(alpha: 0.06),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color:
+                                  CampusColors.deepNavy.withValues(alpha: 0.16),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: <Widget>[
-                              Icon(
-                                Icons.verified_user_outlined,
-                                size: 18,
-                                color: CampusColors.deepNavy,
-                              ),
-                              SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  'Admin accounts are issued by our support team after verification.',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    height: 1.35,
+                              const Row(
+                                children: <Widget>[
+                                  Icon(
+                                    Icons.verified_user_outlined,
+                                    size: 18,
                                     color: CampusColors.deepNavy,
-                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      'Admin accounts are issued by our support team after verification.',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        height: 1.35,
+                                        color: CampusColors.deepNavy,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: TextButton.icon(
+                                  key: const Key('login_register_uni_link'),
+                                  onPressed: () => _switchView(
+                                    AuthEntryView.registerUniversity,
+                                  ),
+                                  style: TextButton.styleFrom(
+                                    minimumSize: const Size(120, 44),
+                                    foregroundColor: CampusColors.amethyst,
+                                  ),
+                                  icon: const Icon(
+                                    Icons.account_balance_outlined,
+                                    size: 16,
+                                  ),
+                                  label: const Text(
+                                    'Register your university',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
                                   ),
                                 ),
                               ),
                             ],
                           ),
-                          const SizedBox(height: 4),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: TextButton.icon(
-                              key: const Key('login_register_uni_link'),
-                              onPressed: () => _switchView(
-                                AuthEntryView.registerUniversity,
-                              ),
-                              style: TextButton.styleFrom(
-                                minimumSize: const Size(120, 44),
-                                foregroundColor: CampusColors.amethyst,
-                              ),
-                              icon: const Icon(
-                                Icons.account_balance_outlined,
-                                size: 16,
-                              ),
-                              label: const Text(
-                                'Register your university',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+                        ),
+                      ],
+                    )),
         ),
       ],
     );

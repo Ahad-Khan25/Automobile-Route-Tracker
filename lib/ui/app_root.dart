@@ -6,6 +6,7 @@ import '../state/controllers.dart';
 import 'auth/auth_flow_screen.dart';
 import 'intro/intro_screen.dart';
 import 'screens/admin_screens.dart';
+import 'screens/driver_screens.dart';
 import 'screens/user_screens.dart';
 import 'theme/campus_theme.dart';
 
@@ -115,6 +116,8 @@ class _RoleRouterShell extends StatelessWidget {
         );
       case AuthStatus.signedOut:
         return const AuthFlowScreen();
+      case AuthStatus.needsOnboarding:
+        return const StudentOnboardingWizardScreen();
       case AuthStatus.needsPasswordChange:
         return const ForcedPasswordChangeScreen();
       case AuthStatus.needsMfaEnroll:
@@ -122,9 +125,13 @@ class _RoleRouterShell extends StatelessWidget {
       case AuthStatus.needsMfaVerify:
         return const AdminMfaScreen(isEnrollment: false);
       case AuthStatus.signedIn:
-        return auth.isAdmin
-            ? const AdminShellScreen()
-            : const UserShellScreen();
+        if (auth.isAdmin) {
+          return const AdminShellScreen();
+        }
+        if (auth.isDriver) {
+          return const DriverShellScreen();
+        }
+        return const UserShellScreen();
     }
   }
 }

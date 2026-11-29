@@ -4,11 +4,12 @@ import 'package:flutter/material.dart';
 
 import '../../theme/campus_theme.dart';
 
-/// Vibrant, container-free Welcome screen hero animation:
-/// A walking campus student wearing a stylish two-tone backpack, holding a
-/// glowing smartphone with a live navigation route in hand, and a bold animated
-/// location pin (matching the Raasta compass-pin motif) floating directly above
-/// him — rendered with zero blur filters for silky 60/120 FPS motion.
+/// Vibrant, container-free Welcome screen hero animation for UniBus:
+/// A stylized University Bus cruising smoothly along an animated campus route
+/// ribbon with rolling alloy wheels, glowing LED destination header ("BUS 12"),
+/// panoramic tinted windows, a roof GPS transponder streaming signal arcs, and
+/// a bold animated GPS Location Pin with expanding radar rings hovering directly
+/// above the bus — rendered with zero blur filters for silky 60/120 FPS motion.
 class CampusExplorerIllustration extends StatefulWidget {
   const CampusExplorerIllustration({
     super.key,
@@ -22,6 +23,9 @@ class CampusExplorerIllustration extends StatefulWidget {
       _CampusExplorerIllustrationState();
 }
 
+/// Alias for semantic clarity in UniBus screens.
+typedef BusExplorerIllustration = CampusExplorerIllustration;
+
 class _CampusExplorerIllustrationState extends State<CampusExplorerIllustration>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
@@ -31,7 +35,7 @@ class _CampusExplorerIllustrationState extends State<CampusExplorerIllustration>
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 4400),
+      duration: const Duration(milliseconds: 4200),
     );
   }
 
@@ -62,7 +66,7 @@ class _CampusExplorerIllustrationState extends State<CampusExplorerIllustration>
           animation: _controller,
           builder: (context, _) {
             return CustomPaint(
-              painter: _StudentNavigatorPainter(t: _controller.value),
+              painter: _UniversityBusGpsPainter(t: _controller.value),
             );
           },
         ),
@@ -71,8 +75,8 @@ class _CampusExplorerIllustrationState extends State<CampusExplorerIllustration>
   }
 }
 
-class _StudentNavigatorPainter extends CustomPainter {
-  const _StudentNavigatorPainter({required this.t});
+class _UniversityBusGpsPainter extends CustomPainter {
+  const _UniversityBusGpsPainter({required this.t});
 
   final double t;
 
@@ -82,15 +86,15 @@ class _StudentNavigatorPainter extends CustomPainter {
     final h = size.height;
     final angle = t * math.pi * 2;
 
-    // Silky periodic motion signals
-    final walkBob = math.sin(angle * 2) * (h * 0.011);
-    final strideSwing = math.sin(angle) * (w * 0.022);
+    // Periodic motion signals for suspension bounce, wheel spin, and floating GPS pin
+    final busBounce = math.sin(angle * 2) * (h * 0.0085);
+    final wheelSpin = angle * 3.0;
     final pinFloat = math.sin(angle) * (h * 0.024);
     final pulseWave = (t * 2.0) % 1.0;
-    final ribbonSway = math.sin(angle + 0.6) * (w * 0.015);
+    final roadDashShift = (t * 3.0) % 1.0;
     final starSpin = math.sin(angle * 0.5) * 0.28;
 
-    final strokeW = (w * 0.0085).clamp(1.4, 2.2);
+    final strokeW = (w * 0.0088).clamp(1.4, 2.3);
     final inkStroke = Paint()
       ..color = CampusColors.spaceIndigo
       ..style = PaintingStyle.stroke
@@ -99,431 +103,444 @@ class _StudentNavigatorPainter extends CustomPainter {
       ..strokeJoin = StrokeJoin.round;
 
     final thinStroke = Paint()
-      ..color = CampusColors.spaceIndigo.withValues(alpha: 0.68)
+      ..color = CampusColors.spaceIndigo.withValues(alpha: 0.72)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = (strokeW * 0.7).clamp(1.0, 1.5)
+      ..strokeWidth = (strokeW * 0.72).clamp(1.0, 1.6)
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
 
     final inkFill = Paint()..color = CampusColors.spaceIndigo;
     final whiteFill = Paint()..color = CampusColors.surfaceCard;
 
-    // 1. Airy decorative floating aura rings & sparkles (no container box!)
+    // 1. Airy decorative floating aura rings & sparkles (matching Campus theme)
     canvas.drawCircle(
       Offset(w * 0.50, h * 0.58),
-      w * 0.39,
+      w * 0.41,
       Paint()..color = Colors.white.withValues(alpha: 0.20),
     );
     canvas.drawCircle(
       Offset(w * 0.50, h * 0.58),
-      w * 0.31,
+      w * 0.32,
       Paint()
-        ..color = Colors.white.withValues(alpha: 0.32)
+        ..color = Colors.white.withValues(alpha: 0.34)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.2,
     );
 
-    // Sweeping Amethyst-to-white curved campus pathway ribbon behind the student
-    final pathRibbon = Path()
-      ..moveTo(w * 0.14 + ribbonSway, h * 0.62)
+    // Sweeping route polyline ribbon curving beneath and behind the bus
+    final routeRibbon = Path()
+      ..moveTo(w * 0.06, h * 0.79)
       ..cubicTo(
-        w * 0.10 + ribbonSway,
+        w * 0.28,
+        h * 0.72,
+        w * 0.72,
+        h * 0.85,
+        w * 0.94,
         h * 0.76,
-        w * 0.29 - ribbonSway * 0.5,
-        h * 0.75,
-        w * 0.26,
-        h * 0.88,
       );
     canvas.drawPath(
-      pathRibbon,
+      routeRibbon,
       Paint()
-        ..color = Colors.white.withValues(alpha: 0.62)
+        ..color = Colors.white.withValues(alpha: 0.55)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = w * 0.042
+        ..strokeWidth = w * 0.044
         ..strokeCap = StrokeCap.round,
     );
     canvas.drawPath(
-      pathRibbon,
+      routeRibbon,
       Paint()
-        ..color = CampusColors.amethyst.withValues(alpha: 0.32)
+        ..color = CampusColors.amethyst.withValues(alpha: 0.34)
         ..style = PaintingStyle.stroke
         ..strokeWidth = w * 0.014
         ..strokeCap = StrokeCap.round,
     );
 
-    // Floating crisp white 8-point compass starburst (right) & small sparkle (left)
+    // Floating crisp white 8-point compass starbursts & golden stop beacon
     _paintStarburst(
       canvas: canvas,
-      center: Offset(w * 0.83, h * 0.44 - walkBob * 0.8),
-      outerRadius: w * 0.078,
-      innerRadius: w * 0.024,
+      center: Offset(w * 0.87, h * 0.31 - busBounce * 0.9),
+      outerRadius: w * 0.068,
+      innerRadius: w * 0.020,
       rotation: starSpin,
       color: Colors.white.withValues(alpha: 0.94),
     );
     _paintStarburst(
       canvas: canvas,
-      center: Offset(w * 0.20, h * 0.34 + pinFloat * 0.5),
-      outerRadius: w * 0.045,
-      innerRadius: w * 0.014,
+      center: Offset(w * 0.14, h * 0.29 + pinFloat * 0.5),
+      outerRadius: w * 0.044,
+      innerRadius: w * 0.013,
       rotation: -starSpin * 1.2,
-      color: Colors.white.withValues(alpha: 0.82),
+      color: Colors.white.withValues(alpha: 0.84),
     );
-
-    // Floating accent dot near upper right
     canvas.drawCircle(
-      Offset(w * 0.76, h * 0.24 - pinFloat * 0.6),
-      w * 0.022,
-      Paint()..color = CampusColors.pinGold.withValues(alpha: 0.90),
+      Offset(w * 0.82, h * 0.18 - pinFloat * 0.6),
+      w * 0.021,
+      Paint()..color = CampusColors.pinGold.withValues(alpha: 0.92),
     );
 
-    // Soft layered ground shadow beneath sneakers
-    final shadowScale = 1.0 - (walkBob / (h * 0.08));
-    canvas.drawOval(
-      Rect.fromCenter(
-        center: Offset(w * 0.50, h * 0.952),
-        width: w * 0.42 * shadowScale,
-        height: h * 0.032,
-      ),
-      Paint()..color = CampusColors.spaceIndigo.withValues(alpha: 0.14),
-    );
-    canvas.drawOval(
-      Rect.fromCenter(
-        center: Offset(w * 0.50, h * 0.952),
-        width: w * 0.26 * shadowScale,
-        height: h * 0.018,
-      ),
-      Paint()..color = CampusColors.spaceIndigo.withValues(alpha: 0.12),
-    );
-
-    // 2. Bold Animated Location Pin Floating Directly Above the Student
-    _paintLocationPinAboveStudent(
+    // 2. Bold Animated GPS Location Pin Floating Directly Above the University Bus
+    final pinCenter = Offset(w * 0.50, h * 0.155 + pinFloat);
+    _paintGpsPinAboveBus(
       canvas: canvas,
       w: w,
-      pinCenter: Offset(w * 0.50, h * 0.138 + pinFloat),
+      pinCenter: pinCenter,
       pulseWave: pulseWave,
       inkStroke: inkStroke,
       whiteFill: whiteFill,
     );
 
-    // Animated curved GPS signal dots rising from mobile phone to location pin
+    // Animated curved GPS telemetry dots rising from Bus roof transponder to GPS pin
     _paintSignalArc(
       canvas: canvas,
-      start: Offset(w * 0.725, h * 0.455 + walkBob),
-      end: Offset(w * 0.555, h * 0.215 + pinFloat),
+      start: Offset(w * 0.56, h * 0.445 + busBounce),
+      end: Offset(w * 0.51, h * 0.265 + pinFloat),
       t: t,
     );
 
-    // 3. Stylish Walking Student with Backpack & Mobile Phone in Hand
+    // Ground shadow & animated road surface beneath the bus wheels
+    final shadowScale = 1.0 - (busBounce / (h * 0.10));
+    canvas.drawOval(
+      Rect.fromCenter(
+        center: Offset(w * 0.50, h * 0.865),
+        width: w * 0.78 * shadowScale,
+        height: h * 0.044,
+      ),
+      Paint()..color = CampusColors.spaceIndigo.withValues(alpha: 0.18),
+    );
+
+    // Animated passing road lane dashes under the bus
+    for (int i = 0; i < 4; i++) {
+      final prog = ((i / 4.0) - roadDashShift) % 1.0;
+      final norm = prog < 0 ? prog + 1.0 : prog;
+      final dashX = w * (0.14 + norm * 0.72);
+      final dashAlpha = math.sin(norm * math.pi).clamp(0.0, 1.0) * 0.55;
+      canvas.drawLine(
+        Offset(dashX - w * 0.035, h * 0.865),
+        Offset(dashX + w * 0.035, h * 0.865),
+        Paint()
+          ..color = Colors.white.withValues(alpha: dashAlpha)
+          ..strokeWidth = 2.4
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+
+    // 3. Stylized Modern University Bus (facing right with perspective depth)
     canvas.save();
-    canvas.translate(0, walkBob);
+    canvas.translate(0, busBounce);
 
-    // --- Two-Tone Campus Backpack (worn clearly on back) ---
-    final bagHandle = Path()
-      ..moveTo(w * 0.345, h * 0.398)
-      ..quadraticBezierTo(w * 0.332, h * 0.360, w * 0.382, h * 0.376);
-    canvas.drawPath(bagHandle, inkStroke);
+    // Warm golden headlight beam cone projecting forward on the right
+    final beamPath = Path()
+      ..moveTo(w * 0.855, h * 0.695)
+      ..lineTo(w * 0.985, h * 0.640)
+      ..lineTo(w * 0.985, h * 0.770)
+      ..lineTo(w * 0.855, h * 0.735)
+      ..close();
+    canvas.drawPath(
+      beamPath,
+      Paint()..color = CampusColors.pinGold.withValues(alpha: 0.26),
+    );
 
-    final bagBody = RRect.fromRectAndCorners(
-      Rect.fromLTWH(w * 0.252, h * 0.396, w * 0.162, h * 0.224),
-      topLeft: Radius.circular(w * 0.076),
-      topRight: Radius.circular(w * 0.044),
-      bottomLeft: Radius.circular(w * 0.060),
-      bottomRight: Radius.circular(w * 0.046),
+    // Roof A/C pod & GPS telemetry dome on top of bus
+    final acPod = RRect.fromRectAndCorners(
+      Rect.fromLTWH(w * 0.25, h * 0.448, w * 0.22, h * 0.034),
+      topLeft: Radius.circular(w * 0.024),
+      topRight: Radius.circular(w * 0.024),
     );
-    canvas.drawRRect(bagBody, Paint()..color = CampusColors.amethyst);
-    canvas.drawRRect(bagBody, inkStroke);
+    canvas.drawRRect(acPod, Paint()..color = CampusColors.lavenderVeil);
+    canvas.drawRRect(acPod, inkStroke);
 
-    // Top flap highlight on backpack
-    final bagTopFlap = Path()
-      ..moveTo(w * 0.255, h * 0.465)
-      ..quadraticBezierTo(w * 0.332, h * 0.486, w * 0.410, h * 0.458);
-    canvas.drawPath(bagTopFlap, thinStroke);
-
-    // Front zipped pocket on backpack
-    final pocketRRect = RRect.fromRectAndRadius(
-      Rect.fromLTWH(w * 0.270, h * 0.502, w * 0.106, h * 0.092),
-      Radius.circular(w * 0.028),
+    final gpsDome = RRect.fromRectAndCorners(
+      Rect.fromLTWH(w * 0.52, h * 0.442, w * 0.095, h * 0.038),
+      topLeft: Radius.circular(w * 0.03),
+      topRight: Radius.circular(w * 0.03),
     );
-    canvas.drawRRect(
-      pocketRRect,
-      Paint()..color = CampusColors.lavenderVeil,
-    );
-    canvas.drawRRect(pocketRRect, thinStroke);
-    canvas.drawLine(
-      Offset(w * 0.282, h * 0.526),
-      Offset(w * 0.364, h * 0.526),
-      thinStroke,
-    );
-    // Warm golden zipper pull
+    canvas.drawRRect(gpsDome, Paint()..color = CampusColors.amethyst);
+    canvas.drawRRect(gpsDome, inkStroke);
+    // Blinking GPS beacon LED on roof dome
+    final beaconPulse = 0.55 + 0.45 * math.sin(angle * 3);
     canvas.drawCircle(
-      Offset(w * 0.296, h * 0.534),
-      w * 0.012,
+      Offset(w * 0.567, h * 0.456),
+      w * 0.011,
+      Paint()..color = CampusColors.pinGold.withValues(alpha: beaconPulse),
+    );
+
+    // Main Bus Body shell (crisp white card upper + vibrant Amethyst lower livery)
+    final busRect = Rect.fromLTWH(w * 0.13, h * 0.476, w * 0.73, h * 0.305);
+    final busRRect = RRect.fromRectAndCorners(
+      busRect,
+      topLeft: Radius.circular(w * 0.055),
+      topRight: Radius.circular(w * 0.078),
+      bottomLeft: Radius.circular(w * 0.036),
+      bottomRight: Radius.circular(w * 0.042),
+    );
+    canvas.drawRRect(busRRect, whiteFill);
+
+    // Lower Amethyst & Space-Indigo university livery skirt
+    canvas.save();
+    canvas.clipRRect(busRRect);
+    final skirtPath = Path()
+      ..moveTo(w * 0.12, h * 0.658)
+      ..lineTo(w * 0.64, h * 0.658)
+      ..quadraticBezierTo(w * 0.72, h * 0.658, w * 0.76, h * 0.688)
+      ..lineTo(w * 0.87, h * 0.688)
+      ..lineTo(w * 0.87, h * 0.79)
+      ..lineTo(w * 0.12, h * 0.79)
+      ..close();
+    canvas.drawPath(skirtPath, Paint()..color = CampusColors.amethyst);
+
+    // Dynamic golden speed stripe along the bus flank
+    final goldStripe = Path()
+      ..moveTo(w * 0.13, h * 0.655)
+      ..lineTo(w * 0.66, h * 0.655)
+      ..lineTo(w * 0.73, h * 0.682)
+      ..lineTo(w * 0.858, h * 0.682);
+    canvas.drawPath(
+      goldStripe,
+      Paint()
+        ..color = CampusColors.pinGold
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = w * 0.016
+        ..strokeCap = StrokeCap.round,
+    );
+    canvas.restore();
+
+    // Outer bus body stroke
+    canvas.drawRRect(busRRect, inkStroke);
+
+    // Top LED Destination Display Board ("UNI • 12")
+    final ledBoard = RRect.fromRectAndRadius(
+      Rect.fromLTWH(w * 0.645, h * 0.494, w * 0.165, h * 0.036),
+      Radius.circular(w * 0.014),
+    );
+    canvas.drawRRect(ledBoard, inkFill);
+    // Glowing golden LED route bars inside board
+    canvas.drawCircle(
+      Offset(w * 0.672, h * 0.512),
+      w * 0.008,
       Paint()..color = CampusColors.pinGold,
     );
-
-    // --- Legs & Sneakers (confident campus stride) ---
-    final backFootDx = -strideSwing * 0.90;
-    final frontFootDx = strideSwing * 1.00;
-
-    final backTrouserPaint = Paint()..color = const Color(0xFF3F3869);
-    final frontTrouserPaint = Paint()..color = CampusColors.spaceIndigo;
-
-    final backLeg = Path()
-      ..moveTo(w * 0.425, h * 0.604)
-      ..lineTo(w * 0.494, h * 0.604)
-      ..lineTo(w * 0.440 + backFootDx, h * 0.896)
-      ..lineTo(w * 0.366 + backFootDx, h * 0.882)
-      ..close();
-    canvas.drawPath(backLeg, backTrouserPaint);
-    canvas.drawPath(backLeg, inkStroke);
-
-    final frontLeg = Path()
-      ..moveTo(w * 0.490, h * 0.604)
-      ..lineTo(w * 0.562, h * 0.600)
-      ..lineTo(w * 0.628 + frontFootDx, h * 0.882)
-      ..lineTo(w * 0.548 + frontFootDx, h * 0.896)
-      ..close();
-    canvas.drawPath(frontLeg, frontTrouserPaint);
-    canvas.drawPath(frontLeg, inkStroke);
-
-    // Subtle light leg highlight crease
     canvas.drawLine(
-      Offset(w * 0.528, h * 0.665),
-      Offset(w * 0.584 + frontFootDx * 0.82, h * 0.835),
+      Offset(w * 0.692, h * 0.512),
+      Offset(w * 0.742, h * 0.512),
       Paint()
-        ..color = Colors.white.withValues(alpha: 0.22)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.4
+        ..color = Colors.white
+        ..strokeWidth = 2.2
         ..strokeCap = StrokeCap.round,
     );
-
-    // Back sneaker (white upper + Amethyst heel/sole trim)
-    final backShoe = Path()
-      ..moveTo(w * 0.366 + backFootDx, h * 0.882)
-      ..lineTo(w * 0.438 + backFootDx, h * 0.894)
-      ..lineTo(w * 0.492 + backFootDx, h * 0.934)
-      ..lineTo(w * 0.352 + backFootDx, h * 0.928)
-      ..close();
-    canvas.drawPath(backShoe, whiteFill);
-    canvas.drawPath(backShoe, inkStroke);
     canvas.drawLine(
-      Offset(w * 0.358 + backFootDx, h * 0.918),
-      Offset(w * 0.484 + backFootDx, h * 0.924),
+      Offset(w * 0.758, h * 0.512),
+      Offset(w * 0.790, h * 0.512),
       Paint()
-        ..color = CampusColors.amethyst
+        ..color = CampusColors.pinGold
         ..strokeWidth = 2.4
         ..strokeCap = StrokeCap.round,
     );
 
-    // Front sneaker
-    final frontShoe = Path()
-      ..moveTo(w * 0.548 + frontFootDx, h * 0.894)
-      ..lineTo(w * 0.624 + frontFootDx, h * 0.882)
-      ..lineTo(w * 0.692 + frontFootDx, h * 0.920)
-      ..lineTo(w * 0.544 + frontFootDx, h * 0.934)
-      ..close();
-    canvas.drawPath(frontShoe, whiteFill);
-    canvas.drawPath(frontShoe, inkStroke);
-    canvas.drawLine(
-      Offset(w * 0.550 + frontFootDx, h * 0.924),
-      Offset(w * 0.684 + frontFootDx, h * 0.914),
-      Paint()
-        ..color = CampusColors.amethyst
-        ..strokeWidth = 2.4
-        ..strokeCap = StrokeCap.round,
-    );
+    // Panoramic Passenger Windows (3 bays) + Front Driver Windshield
+    final windowPaint = Paint()..color = const Color(0xFFE7E2F8);
+    final windowCoords = <Rect>[
+      Rect.fromLTWH(w * 0.165, h * 0.534, w * 0.135, h * 0.098),
+      Rect.fromLTWH(w * 0.320, h * 0.534, w * 0.135, h * 0.098),
+      Rect.fromLTWH(w * 0.475, h * 0.534, w * 0.135, h * 0.098),
+    ];
 
-    // --- Stylish Campus Hoodie / Jacket ---
-    final torso = Path()
-      ..moveTo(w * 0.414, h * 0.402)
-      ..quadraticBezierTo(w * 0.490, h * 0.382, w * 0.558, h * 0.408)
-      ..quadraticBezierTo(w * 0.592, h * 0.468, w * 0.570, h * 0.610)
-      ..lineTo(w * 0.418, h * 0.614)
-      ..quadraticBezierTo(w * 0.394, h * 0.506, w * 0.414, h * 0.402)
-      ..close();
-    canvas.drawPath(torso, whiteFill);
-    canvas.drawPath(torso, inkStroke);
+    for (final rect in windowCoords) {
+      final winRRect = RRect.fromRectAndRadius(
+        rect,
+        Radius.circular(w * 0.022),
+      );
+      canvas.drawRRect(winRRect, windowPaint);
+      canvas.drawRRect(winRRect, thinStroke);
 
-    // Subtle lavender hem band on hoodie
-    final hemRect = RRect.fromRectAndRadius(
-      Rect.fromLTWH(w * 0.419, h * 0.585, w * 0.148, h * 0.025),
-      Radius.circular(w * 0.012),
-    );
-    canvas.drawRRect(
-      hemRect,
-      Paint()..color = CampusColors.lavenderVeil,
-    );
-    canvas.drawRRect(hemRect, thinStroke);
+      // Subtle diagonal glass glare reflection
+      canvas.drawLine(
+        Offset(rect.left + w * 0.022, rect.bottom - h * 0.018),
+        Offset(rect.left + w * 0.068, rect.top + h * 0.018),
+        Paint()
+          ..color = Colors.white.withValues(alpha: 0.85)
+          ..strokeWidth = 2.0
+          ..strokeCap = StrokeCap.round,
+      );
+    }
 
-    // Hoodie collar & front pocket accent
-    final collar = Path()
-      ..moveTo(w * 0.452, h * 0.400)
-      ..quadraticBezierTo(w * 0.498, h * 0.440, w * 0.538, h * 0.404);
-    canvas.drawPath(collar, inkStroke);
-
-    // Backpack shoulder strap crossing clearly over shoulder & chest
-    final strapPath = Path()
-      ..moveTo(w * 0.422, h * 0.404)
-      ..quadraticBezierTo(w * 0.472, h * 0.472, w * 0.436, h * 0.574)
-      ..lineTo(w * 0.410, h * 0.566)
-      ..quadraticBezierTo(w * 0.440, h * 0.476, w * 0.400, h * 0.414)
-      ..close();
-    canvas.drawPath(strapPath, Paint()..color = CampusColors.amethyst);
-    canvas.drawPath(strapPath, thinStroke);
-
-    // --- Head, Warm Face & Styled Student Hair ---
-    // Neck
-    final neckRect = Rect.fromLTWH(w * 0.478, h * 0.368, w * 0.036, h * 0.034);
-    canvas.drawRect(neckRect, Paint()..color = const Color(0xFFFFE5D9));
-    canvas.drawLine(
-      Offset(w * 0.478, h * 0.372),
-      Offset(w * 0.478, h * 0.400),
-      inkStroke,
-    );
-    canvas.drawLine(
-      Offset(w * 0.514, h * 0.372),
-      Offset(w * 0.514, h * 0.400),
-      inkStroke,
-    );
-
-    // Head oval
-    final headRect = Rect.fromCenter(
-      center: Offset(w * 0.502, h * 0.332),
-      width: w * 0.094,
-      height: w * 0.102,
-    );
-    canvas.drawOval(headRect, Paint()..color = const Color(0xFFFFE8DC));
-    canvas.drawOval(headRect, inkStroke);
-
-    // Modern swooped student hair
-    final hair = Path()
-      ..moveTo(w * 0.452, h * 0.334)
-      ..cubicTo(
-        w * 0.438,
-        h * 0.288,
-        w * 0.496,
-        h * 0.264,
-        w * 0.550,
-        h * 0.292,
-      )
-      ..cubicTo(
-        w * 0.568,
-        h * 0.302,
-        w * 0.560,
-        h * 0.324,
-        w * 0.538,
-        h * 0.318,
-      )
-      ..cubicTo(
-        w * 0.506,
-        h * 0.308,
-        w * 0.478,
-        h * 0.314,
-        w * 0.470,
-        h * 0.346,
-      )
-      ..close();
-    canvas.drawPath(hair, inkFill);
-
-    // Friendly minimal face looking toward phone (eye + soft smile)
-    canvas.drawCircle(Offset(w * 0.526, h * 0.334), w * 0.0075, inkFill);
-    final smile = Path()
-      ..moveTo(w * 0.516, h * 0.354)
-      ..quadraticBezierTo(w * 0.529, h * 0.362, w * 0.538, h * 0.352);
-    canvas.drawPath(smile, thinStroke);
-
-    // --- Back Arm ---
-    final backArm = Path()
-      ..moveTo(w * 0.414, h * 0.436)
-      ..quadraticBezierTo(w * 0.382, h * 0.512, w * 0.422, h * 0.586);
-    canvas.drawPath(backArm, inkStroke);
-
-    // --- Front Arm Raised Holding Mobile Phone ---
-    final frontArm = Path()
-      ..moveTo(w * 0.542, h * 0.432)
-      ..lineTo(w * 0.600, h * 0.512)
-      ..lineTo(w * 0.688, h * 0.498)
-      ..lineTo(w * 0.688, h * 0.528)
-      ..lineTo(w * 0.584, h * 0.548)
-      ..lineTo(w * 0.518, h * 0.478);
-    canvas.drawPath(frontArm, whiteFill);
-    canvas.drawPath(frontArm, inkStroke);
-
-    // Hand holding phone
-    canvas.drawCircle(
-      Offset(w * 0.698, h * 0.514),
-      w * 0.022,
-      Paint()..color = const Color(0xFFFFE8DC),
-    );
-    canvas.drawCircle(Offset(w * 0.698, h * 0.514), w * 0.022, inkStroke);
-
-    // --- Sleek Smartphone in Hand with Live Campus Route ---
-    canvas.save();
-    canvas.translate(w * 0.720, h * 0.480);
-    canvas.rotate(0.20);
-
-    final phoneBody = RRect.fromRectAndRadius(
-      Rect.fromCenter(
-        center: Offset.zero,
-        width: w * 0.076,
-        height: h * 0.104,
-      ),
+    // Double Folding Passenger Entry Door + Driver Cockpit Window on right
+    final doorRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(w * 0.632, h * 0.542, w * 0.094, h * 0.198),
       Radius.circular(w * 0.018),
     );
-    canvas.drawRRect(phoneBody, inkFill);
-
-    final screenRect = RRect.fromRectAndRadius(
-      Rect.fromCenter(
-        center: Offset.zero,
-        width: w * 0.058,
-        height: h * 0.084,
-      ),
-      Radius.circular(w * 0.012),
+    canvas.drawRRect(doorRect, Paint()..color = CampusColors.lavenderVeil);
+    canvas.drawRRect(doorRect, thinStroke);
+    // Center vertical door split line
+    canvas.drawLine(
+      Offset(w * 0.679, h * 0.544),
+      Offset(w * 0.679, h * 0.738),
+      thinStroke,
     );
-    canvas.drawRRect(screenRect, whiteFill);
 
-    // Tiny campus map blocks on screen
+    // Front wraparound driver windshield
+    final windshield = RRect.fromRectAndCorners(
+      Rect.fromLTWH(w * 0.744, h * 0.542, w * 0.104, h * 0.112),
+      topLeft: Radius.circular(w * 0.018),
+      topRight: Radius.circular(w * 0.044),
+      bottomLeft: Radius.circular(w * 0.018),
+      bottomRight: Radius.circular(w * 0.018),
+    );
+    canvas.drawRRect(windshield, windowPaint);
+    canvas.drawRRect(windshield, thinStroke);
+
+    // Exterior side mirror arm on front right
+    final mirrorArm = Path()
+      ..moveTo(w * 0.848, h * 0.558)
+      ..lineTo(w * 0.884, h * 0.548)
+      ..lineTo(w * 0.884, h * 0.592);
+    canvas.drawPath(mirrorArm, inkStroke);
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromLTWH(-w * 0.022, -h * 0.032, w * 0.018, h * 0.016),
-        const Radius.circular(2),
+        Rect.fromLTWH(w * 0.874, h * 0.578, w * 0.022, h * 0.042),
+        Radius.circular(w * 0.008),
       ),
-      Paint()..color = CampusColors.lavenderVeil,
-    );
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(w * 0.005, h * 0.012, w * 0.018, h * 0.018),
-        const Radius.circular(2),
-      ),
-      Paint()..color = CampusColors.cottonRose.withValues(alpha: 0.75),
+      inkFill,
     );
 
-    // Glowing Amethyst route polyline on phone screen
-    final miniRoute = Path()
-      ..moveTo(-w * 0.016, h * 0.026)
-      ..quadraticBezierTo(w * 0.014, h * 0.005, -w * 0.002, -h * 0.020);
-    canvas.drawPath(
-      miniRoute,
+    // University Bus Number Pill Badge on flank ("BUS 12")
+    final badgeRRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(w * 0.315, h * 0.692, w * 0.165, h * 0.048),
+      Radius.circular(w * 0.024),
+    );
+    canvas.drawRRect(badgeRRect, whiteFill);
+    canvas.drawRRect(badgeRRect, thinStroke);
+    canvas.drawCircle(
+      Offset(w * 0.348, h * 0.716),
+      w * 0.011,
+      Paint()..color = CampusColors.amethyst,
+    );
+    canvas.drawLine(
+      Offset(w * 0.374, h * 0.716),
+      Offset(w * 0.452, h * 0.716),
       Paint()
-        ..color = CampusColors.amethyst
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.0
+        ..color = CampusColors.spaceIndigo
+        ..strokeWidth = 2.6
         ..strokeCap = StrokeCap.round,
     );
 
-    // Pulsing destination dot on screen
-    final dotScale = 0.85 + 0.25 * math.sin(angle * 2);
-    canvas.drawCircle(
-      Offset(-w * 0.002, -h * 0.020),
-      w * 0.011 * dotScale,
-      Paint()..color = CampusColors.pinGold,
+    // Front LED Headlight & Rear Taillight
+    final headlight = RRect.fromRectAndRadius(
+      Rect.fromLTWH(w * 0.832, h * 0.704, w * 0.032, h * 0.032),
+      Radius.circular(w * 0.010),
+    );
+    canvas.drawRRect(headlight, Paint()..color = CampusColors.pinGold);
+    canvas.drawRRect(headlight, thinStroke);
+
+    final taillight = RRect.fromRectAndRadius(
+      Rect.fromLTWH(w * 0.124, h * 0.698, w * 0.020, h * 0.038),
+      Radius.circular(w * 0.008),
+    );
+    canvas.drawRRect(taillight, Paint()..color = const Color(0xFFEF4444));
+    canvas.drawRRect(taillight, thinStroke);
+
+    // Front & Rear Bumpers
+    final rearBumper = RRect.fromRectAndRadius(
+      Rect.fromLTWH(w * 0.114, h * 0.744, w * 0.042, h * 0.026),
+      Radius.circular(w * 0.012),
+    );
+    canvas.drawRRect(rearBumper, inkFill);
+
+    final frontBumper = RRect.fromRectAndRadius(
+      Rect.fromLTWH(w * 0.834, h * 0.744, w * 0.040, h * 0.026),
+      Radius.circular(w * 0.012),
+    );
+    canvas.drawRRect(frontBumper, inkFill);
+
+    // 4. Rolling Bus Wheels (Rear & Front) with Rotating Alloy Spokes
+    _paintBusWheel(
+      canvas: canvas,
+      center: Offset(w * 0.275, h * 0.785),
+      radius: w * 0.074,
+      spinAngle: wheelSpin,
+      inkStroke: inkStroke,
+      whiteFill: whiteFill,
+    );
+    _paintBusWheel(
+      canvas: canvas,
+      center: Offset(w * 0.735, h * 0.785),
+      radius: w * 0.074,
+      spinAngle: wheelSpin,
+      inkStroke: inkStroke,
+      whiteFill: whiteFill,
     );
 
-    canvas.restore();
     canvas.restore();
   }
 
-  void _paintLocationPinAboveStudent({
+  void _paintBusWheel({
+    required Canvas canvas,
+    required Offset center,
+    required double radius,
+    required double spinAngle,
+    required Paint inkStroke,
+    required Paint whiteFill,
+  }) {
+    // Wheel arch cutout halo
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius * 1.18),
+      math.pi,
+      math.pi,
+      false,
+      Paint()
+        ..color = CampusColors.spaceIndigo
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.4,
+    );
+
+    // Tire outer ring
+    canvas.drawCircle(center, radius, Paint()..color = CampusColors.spaceIndigo);
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.30)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4,
+    );
+
+    // Inner alloy rim
+    canvas.drawCircle(center, radius * 0.56, whiteFill);
+    canvas.drawCircle(
+      center,
+      radius * 0.56,
+      Paint()
+        ..color = CampusColors.amethyst
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8,
+    );
+
+    // Rotating wheel spokes
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(spinAngle);
+    final spokePaint = Paint()
+      ..color = CampusColors.spaceIndigo
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round;
+    for (int i = 0; i < 4; i++) {
+      final a = i * (math.pi / 2);
+      canvas.drawLine(
+        Offset(math.cos(a) * radius * 0.18, math.sin(a) * radius * 0.18),
+        Offset(math.cos(a) * radius * 0.48, math.sin(a) * radius * 0.48),
+        spokePaint,
+      );
+    }
+    canvas.restore();
+
+    // Golden center hubcap
+    canvas.drawCircle(
+      center,
+      radius * 0.18,
+      Paint()..color = CampusColors.pinGold,
+    );
+  }
+
+  void _paintGpsPinAboveBus({
     required Canvas canvas,
     required double w,
     required Offset pinCenter,
@@ -531,30 +548,30 @@ class _StudentNavigatorPainter extends CustomPainter {
     required Paint inkStroke,
     required Paint whiteFill,
   }) {
-    // Crisp expanding radar rings radiating behind the floating pin
+    // Crisp expanding radar rings radiating behind the floating GPS pin
     for (var i = 0; i < 2; i++) {
       final wave = (pulseWave + i * 0.5) % 1.0;
-      final ringRadius = w * (0.075 + wave * 0.14);
-      final ringAlpha = (1.0 - wave) * 0.62;
+      final ringRadius = w * (0.082 + wave * 0.155);
+      final ringAlpha = (1.0 - wave) * 0.65;
       canvas.drawCircle(
         pinCenter,
         ringRadius,
         Paint()
-          ..color = Colors.white.withValues(alpha: ringAlpha.clamp(0.0, 0.62))
+          ..color = Colors.white.withValues(alpha: ringAlpha.clamp(0.0, 0.65))
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.6,
+          ..strokeWidth = 1.8,
       );
     }
 
-    // Soft layered translucent white halo (zero blur)
+    // Soft translucent white halo behind pin (zero blur filter)
     canvas.drawCircle(
       pinCenter,
-      w * 0.115,
-      Paint()..color = Colors.white.withValues(alpha: 0.30),
+      w * 0.122,
+      Paint()..color = Colors.white.withValues(alpha: 0.32),
     );
 
-    // Unmistakable Teardrop Location Pin echoing the Raasta compass-pin motif
-    final r = w * 0.078;
+    // Teardrop GPS Location Pin hovering directly above the bus
+    final r = w * 0.082;
     final tipY = pinCenter.dy + r * 1.78;
     final pinPath = Path()
       ..moveTo(pinCenter.dx, tipY)
@@ -581,7 +598,6 @@ class _StudentNavigatorPainter extends CustomPainter {
       )
       ..close();
 
-    // Rich Amethyst-to-Space-Indigo pin body with crisp white center compass dot
     canvas.drawPath(
       pinPath,
       Paint()..color = CampusColors.spaceIndigo,
@@ -591,26 +607,38 @@ class _StudentNavigatorPainter extends CustomPainter {
       Paint()
         ..color = Colors.white
         ..style = PaintingStyle.stroke
-        ..strokeWidth = (inkStroke.strokeWidth * 1.1).clamp(1.6, 2.4),
+        ..strokeWidth = (inkStroke.strokeWidth * 1.15).clamp(1.6, 2.5),
     );
 
     final innerCenter = Offset(pinCenter.dx, pinCenter.dy - r * 0.06);
-    canvas.drawCircle(innerCenter, r * 0.56, whiteFill);
+    canvas.drawCircle(innerCenter, r * 0.58, whiteFill);
     canvas.drawCircle(
       innerCenter,
-      r * 0.32,
+      r * 0.34,
       Paint()..color = CampusColors.amethyst,
     );
 
-    // Tiny white compass diamond inside the pin center
-    final d = r * 0.22;
-    final diamond = Path()
-      ..moveTo(innerCenter.dx + d * 0.8, innerCenter.dy - d * 0.8)
-      ..lineTo(innerCenter.dx + d * 0.18, innerCenter.dy + d * 0.18)
-      ..lineTo(innerCenter.dx - d * 0.8, innerCenter.dy + d * 0.8)
-      ..lineTo(innerCenter.dx - d * 0.18, innerCenter.dy - d * 0.18)
-      ..close();
-    canvas.drawPath(diamond, whiteFill);
+    // Crisp GPS target crosshair + center gold dot inside the location pin
+    final crossPaint = Paint()
+      ..color = Colors.white
+      ..strokeWidth = 1.6
+      ..strokeCap = StrokeCap.round;
+    final cr = r * 0.22;
+    canvas.drawLine(
+      Offset(innerCenter.dx - cr, innerCenter.dy),
+      Offset(innerCenter.dx + cr, innerCenter.dy),
+      crossPaint,
+    );
+    canvas.drawLine(
+      Offset(innerCenter.dx, innerCenter.dy - cr),
+      Offset(innerCenter.dx, innerCenter.dy + cr),
+      crossPaint,
+    );
+    canvas.drawCircle(
+      innerCenter,
+      r * 0.09,
+      Paint()..color = CampusColors.pinGold,
+    );
   }
 
   void _paintSignalArc({
@@ -620,12 +648,12 @@ class _StudentNavigatorPainter extends CustomPainter {
     required double t,
   }) {
     final control = Offset(
-      (start.dx + end.dx) / 2 + 28,
-      (start.dy + end.dy) / 2 - 12,
+      (start.dx + end.dx) / 2 + 22,
+      (start.dy + end.dy) / 2 - 8,
     );
-    const dotCount = 6;
+    const dotCount = 5;
     for (var i = 0; i < dotCount; i++) {
-      final frac = ((i / dotCount) + t * 1.5) % 1.0;
+      final frac = ((i / dotCount) + t * 1.6) % 1.0;
       final inv = 1.0 - frac;
       final x = inv * inv * start.dx +
           2 * inv * frac * control.dx +
@@ -634,10 +662,10 @@ class _StudentNavigatorPainter extends CustomPainter {
           2 * inv * frac * control.dy +
           frac * frac * end.dy;
 
-      final alpha = math.sin(frac * math.pi).clamp(0.0, 1.0) * 0.90;
+      final alpha = math.sin(frac * math.pi).clamp(0.0, 1.0) * 0.92;
       canvas.drawCircle(
         Offset(x, y),
-        2.5,
+        2.6,
         Paint()..color = Colors.white.withValues(alpha: alpha),
       );
     }
@@ -678,7 +706,7 @@ class _StudentNavigatorPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _StudentNavigatorPainter oldDelegate) {
+  bool shouldRepaint(covariant _UniversityBusGpsPainter oldDelegate) {
     return oldDelegate.t != t;
   }
 }

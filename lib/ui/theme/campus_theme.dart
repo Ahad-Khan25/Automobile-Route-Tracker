@@ -44,6 +44,7 @@ class CampusColors {
   // Teammate 2 animation & semantic tokens
   static const Color pinGold = Color(0xFFFFB703);
   static const Color pinAmber = Color(0xFFFB8500);
+  static const Color warning = Color(0xFFF59E0B);
   static const Color successSoftBg = Color(0xFFECF7F2);
   static const Color errorSoftBg = Color(0xFFFDF0F2);
 

@@ -42,6 +42,7 @@ class _CampusNavigatorBootstrapState extends State<CampusNavigatorBootstrap> {
   late final SupportController _supportController;
   late final NavigatorChatController _navigatorChatController;
   late final LocationCaptureController _locationCaptureController;
+  late final UniBusController _uniBusController;
 
   @override
   void initState() {
@@ -73,6 +74,7 @@ class _CampusNavigatorBootstrapState extends State<CampusNavigatorBootstrap> {
       routesController: _routesController,
       authController: _authController,
     );
+    _uniBusController = UniBusController();
   }
 
   void _syncActiveUniversityAndAuth() {
@@ -88,6 +90,7 @@ class _CampusNavigatorBootstrapState extends State<CampusNavigatorBootstrap> {
 
   @override
   void dispose() {
+    _uniBusController.dispose();
     _locationCaptureController.dispose();
     _navigatorChatController.dispose();
     _supportController.dispose();
@@ -124,6 +127,9 @@ class _CampusNavigatorBootstrapState extends State<CampusNavigatorBootstrap> {
         ),
         ChangeNotifierProvider<LocationCaptureController>.value(
           value: _locationCaptureController,
+        ),
+        ChangeNotifierProvider<UniBusController>.value(
+          value: _uniBusController,
         ),
       ],
       child: const AppRoot(),

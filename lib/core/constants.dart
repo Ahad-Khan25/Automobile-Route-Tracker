@@ -1,4 +1,33 @@
 import 'config.dart';
+export 'config.dart'
+    show
+        kAppName,
+        kAppSlug,
+        kDefaultCountryCode,
+        kAllowedCountryCodes,
+        kOffRouteThresholdMeters;
+
+/// UniBus Tracking, ETA, Catch-Up & Auth Constants
+const String kDriverSyntheticDomain = 'drivers.$kAppSlug.invalid';
+const String kSupportPhoneDisplay = kSupportPhone;
+const double kEtaDefaultSpeedMps = kDefaultSpeedMps; // ~30 km/h fallback when speed < 1.5 m/s
+const double kEtaMinSpeedMps = 4.0;
+const double kEtaMaxSpeedMps = 20.0;
+const double kEtaEmaAlpha = 0.3;
+const double kOffRouteDetourFactor = 1.3;
+const double kStopArrivalRadiusMeters = kGeofenceRadiusM;
+const int kDefaultStopDwellSec = 45;
+const int kPingStaleThresholdSec = kStaleSeconds;
+const int kPingSignalLostThresholdSec = kLostSeconds;
+const double kMaxAcceptableAccuracyMeters = 100.0;
+const double kMaxPlausibleBusSpeedMps = 45.0; // 162 km/h ceiling
+const int kMaxOfflinePingOutbox = 500;
+const int kStudentBusChangeCooldownDays = 7;
+const double kCatchUpWalkSpeedMps = kWalkingSpeedMps;
+const double kCatchUpRideSpeedMps = kRideSpeedMps;
+const double kCatchUpDetourFactor = 1.3;
+const int kOtpResendCooldownSec = 60;
+const int kOtpMaxVerifyAttempts = 5;
 
 /// Accuracy and Stop Capture constants (shared across contract and UI).
 const double kGoodAccuracyM = 15.0;
