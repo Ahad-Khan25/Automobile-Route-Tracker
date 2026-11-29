@@ -1,0 +1,13 @@
+# Flutter & OkHttp / Play Services / Geolocator keep rules for R8 shrinking
+-keep class io.flutter.app.** { *; }
+-keep class io.flutter.plugin.** { *; }
+-keep class io.flutter.util.** { *; }
+-keep class io.flutter.view.** { *; }
+-keep class io.flutter.** { *; }
+-keep class io.flutter.plugins.** { *; }
+-keep class com.baseflow.geolocator.** { *; }
+-dontwarn com.google.android.play.core.**
+-dontwarn javax.annotation.**
+-dontwarn org.codehaus.mojo.animal_sniffer.**
+-dontwarn okhttp3.**
+-dontwarn okio.**
