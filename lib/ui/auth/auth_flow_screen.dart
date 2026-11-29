@@ -432,15 +432,17 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
                     children: <Widget>[
                       const Icon(
                         Icons.sms_outlined,
-                        size: 17,
+                        size: 16,
                         color: CampusColors.amethyst,
                       ),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 5),
                       const Expanded(
                         child: Text(
-                          'Student Phone + 6-Digit OTP',
+                          'Phone + OTP',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 12,
                             fontWeight: FontWeight.w700,
                             color: CampusColors.spaceIndigo,
                           ),
@@ -458,7 +460,7 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
                                   child: Text(
                                     cc,
                                     style: const TextStyle(
-                                      fontSize: 12.5,
+                                      fontSize: 12,
                                       fontWeight: FontWeight.w700,
                                     ),
                                   ),
@@ -500,53 +502,57 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
                     ),
                   ],
                   const SizedBox(height: 8),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          key: const Key('login_phone_otp_btn'),
-                          onPressed: auth.busy
-                              ? null
-                              : () => _submitStudentPhoneOtp(
-                                    isNewStudent: false,
-                                  ),
-                          icon: Icon(
-                            _otpCodeSent
-                                ? Icons.verified_outlined
-                                : Icons.send_to_mobile_rounded,
-                            size: 17,
-                          ),
-                          label: Text(
-                            _otpCodeSent
-                                ? 'Verify OTP & Sign in'
-                                : 'Send 6-Digit OTP',
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
+                  OutlinedButton.icon(
+                    key: const Key('login_phone_otp_btn'),
+                    onPressed: auth.busy
+                        ? null
+                        : () => _submitStudentPhoneOtp(
+                              isNewStudent: false,
                             ),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(88, 44),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                    ),
+                    icon: Icon(
+                      _otpCodeSent
+                          ? Icons.verified_outlined
+                          : Icons.send_to_mobile_rounded,
+                      size: 16,
+                    ),
+                    label: Text(
+                      _otpCodeSent ? 'Verify OTP' : 'Send OTP',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (_otpCodeSent)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        key: const Key('login_otp_onboarding_btn'),
+                        onPressed: auth.busy
+                            ? null
+                            : () => _submitStudentPhoneOtp(
+                                  isNewStudent: true,
+                                ),
+                        child: const Text(
+                          'New Student Setup',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
-                      if (_otpCodeSent) ...<Widget>[
-                        const SizedBox(width: 8),
-                        TextButton(
-                          key: const Key('login_otp_onboarding_btn'),
-                          onPressed: auth.busy
-                              ? null
-                              : () => _submitStudentPhoneOtp(
-                                    isNewStudent: true,
-                                  ),
-                          child: const Text(
-                            'New Student Setup',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
+                    ),
                 ],
               ),
             ),
@@ -625,12 +631,16 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'Keep me signed in',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        color: CampusColors.spaceIndigo,
+                    const SizedBox(width: 6),
+                    const Flexible(
+                      child: Text(
+                        'Keep me signed in',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: CampusColors.spaceIndigo,
+                        ),
                       ),
                     ),
                   ],
@@ -775,23 +785,23 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
                               const SizedBox(height: 4),
                               Align(
                                 alignment: Alignment.centerRight,
-                                child: TextButton.icon(
+                                child: TextButton(
                                   key: const Key('login_register_uni_link'),
                                   onPressed: () => _switchView(
                                     AuthEntryView.registerUniversity,
                                   ),
                                   style: TextButton.styleFrom(
-                                    minimumSize: const Size(120, 44),
+                                    minimumSize: const Size(80, 44),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
                                     foregroundColor: CampusColors.amethyst,
                                   ),
-                                  icon: const Icon(
-                                    Icons.account_balance_outlined,
-                                    size: 16,
-                                  ),
-                                  label: const Text(
+                                  child: const Text(
                                     'Register your university',
+                                    textAlign: TextAlign.right,
                                     style: TextStyle(
-                                      fontSize: 12.5,
+                                      fontSize: 12.0,
                                       fontWeight: FontWeight.w700,
                                     ),
                                   ),

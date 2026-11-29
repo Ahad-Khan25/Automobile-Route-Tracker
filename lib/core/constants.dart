@@ -32,7 +32,7 @@ const int kOtpMaxVerifyAttempts = 5;
 /// Accuracy and Stop Capture constants (shared across contract and UI).
 const double kGoodAccuracyM = 15.0;
 const double kMaxAcceptableAccuracyM = 50.0;
-const double kCampusWarnRadiusM = 50000.0; // Inter-city bus corridor up to 50 km
+const double kCampusWarnRadiusM = 2000.0;
 const double kDuplicateRadiusM = 15.0;
 const Duration kCaptureWindow = Duration(seconds: 10);
 const Duration kMaxFixAge = Duration(seconds: 10);
