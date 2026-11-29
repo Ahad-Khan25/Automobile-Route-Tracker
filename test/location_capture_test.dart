@@ -1,9 +1,9 @@
 import 'dart:async';
-import 'package:campus_navigator/core/config.dart';
-import 'package:campus_navigator/core/constants.dart';
-import 'package:campus_navigator/core/geo_utils.dart';
-import 'package:campus_navigator/core/location_parser.dart';
-import 'package:campus_navigator/state/controllers.dart';
+import 'package:unibus/core/config.dart';
+import 'package:unibus/core/constants.dart';
+import 'package:unibus/core/geo_utils.dart';
+import 'package:unibus/core/location_parser.dart';
+import 'package:unibus/state/controllers.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';

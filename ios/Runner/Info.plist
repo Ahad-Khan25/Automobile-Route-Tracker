@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Campus Navigator</string>
+	<string>UniBus</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -13,7 +13,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>campus_navigator</string>
+	<string>unibus</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -45,14 +45,20 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+		<string>fetch</string>
+		<string>remote-notification</string>
+	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Campus Navigator needs your location to guide you to lecture rooms, labs, and campus facilities.</string>
+	<string>UniBus needs your location to broadcast live bus progress during driver trips and calculate student catch-up ETAs.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Campus Navigator needs your location to guide you along campus routes and record paths.</string>
+	<string>UniBus needs background location access so drivers can continue broadcasting live bus position while the screen is locked during an active trip.</string>
 	<key>NSLocationTemporaryUsageDescriptionDictionary</key>
 	<dict>
 		<key>CampusCapture</key>
-		<string>Campus Navigator needs temporary precise GPS accuracy (within 5-15 meters) to pin exact building entrances on the campus map.</string>
+		<string>UniBus needs temporary precise GPS accuracy (within 5-15 meters) to pin exact bus stops on the route map.</string>
 	</dict>
 	<key>CFBundleURLTypes</key>
 	<array>
@@ -60,10 +66,10 @@
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>CFBundleURLName</key>
-			<string>io.supabase.campusnav</string>
+			<string>io.supabase.unibus</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>io.supabase.campusnav</string>
+				<string>io.supabase.unibus</string>
 			</array>
 		</dict>
 	</array>

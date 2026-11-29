@@ -1,6 +1,6 @@
-import 'package:campus_navigator/core/geo_utils.dart';
-import 'package:campus_navigator/data/fake_seed.dart';
-import 'package:campus_navigator/data/models.dart';
+import 'package:unibus/core/geo_utils.dart';
+import 'package:unibus/data/fake_seed.dart';
+import 'package:unibus/data/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 

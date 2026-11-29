@@ -1,5 +1,5 @@
-import 'package:campus_navigator/core/geo_utils.dart';
-import 'package:campus_navigator/state/controllers.dart';
+import 'package:unibus/core/geo_utils.dart';
+import 'package:unibus/state/controllers.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';

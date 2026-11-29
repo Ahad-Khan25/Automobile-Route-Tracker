@@ -1,12 +1,12 @@
 import 'dart:async';
 
-import 'package:campus_navigator/core/config.dart';
-import 'package:campus_navigator/data/fake_seed.dart';
-import 'package:campus_navigator/state/controllers.dart';
-import 'package:campus_navigator/ui/app_root.dart';
-import 'package:campus_navigator/ui/auth/auth_flow_screen.dart';
-import 'package:campus_navigator/ui/auth/register_university_screen.dart';
-import 'package:campus_navigator/ui/theme/campus_theme.dart';
+import 'package:unibus/core/config.dart';
+import 'package:unibus/data/fake_seed.dart';
+import 'package:unibus/state/controllers.dart';
+import 'package:unibus/ui/app_root.dart';
+import 'package:unibus/ui/auth/auth_flow_screen.dart';
+import 'package:unibus/ui/auth/register_university_screen.dart';
+import 'package:unibus/ui/theme/campus_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';

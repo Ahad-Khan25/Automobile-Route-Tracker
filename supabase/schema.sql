@@ -1,47 +1,31 @@
 -- ============================================================================
--- Campus Navigator — Supabase Database Schema
--- Includes:
---   * Multi-University Isolation (universities, university_id scoping)
---   * Secure Admin Provisioning (003_admin_provisioning.sql — NO self-signup admins)
---   * On-Site Location Capture (002_location_capture.sql)
---   * Realtime Support Chat & Grounded RAG Knowledge Base (pgvector)
--- Run this script FIRST in the Supabase SQL Editor, then run supabase/seed.sql.
+-- UniBus — Multi-University Real-Time Bus Tracker Database Schema
+-- Fresh Production Schema (Organizations, Profiles, Students, Drivers, Buses,
+-- Routes, Route Stops, Schedules, Trips, Trip Events, Bus Positions,
+-- Notifications, Support Chat, RAG Knowledge Base, Admin Provisioning &
+-- Driver Credential Lock).
 -- ============================================================================
 
 create extension if not exists "pgcrypto";
 create extension if not exists "vector";
 create extension if not exists "pg_trgm";
 
--- Drop legacy admin_allowlist if upgrading from an older schema (D4)
-drop table if exists public.admin_allowlist cascade;
-
 -- ----------------------------------------------------------------------------
--- 1. Universities & Security Settings
+-- 1. Organizations & Security Settings
 -- ----------------------------------------------------------------------------
-create table if not exists public.universities (
-  id text primary key,
-  name text unique not null,
-  short_name text not null,
-  domain text,
-  center_lat double precision not null default 33.6844,
-  center_lng double precision not null default 73.0479,
-  created_at timestamptz not null default now()
+create table if not exists public.organizations (
+  id uuid primary key default gen_random_uuid(),
+  name text unique not null check (char_length(trim(name)) between 2 and 120),
+  slug text unique not null check (slug ~ '^[a-z0-9][a-z0-9-]{1,40}$'),
+  city text not null check (char_length(trim(city)) between 2 and 80),
+  join_code text unique not null check (join_code ~ '^[A-Z0-9]{6,16}$'),
+  center_lat double precision not null default 33.7715 check (center_lat between -90 and 90),
+  center_lng double precision not null default 72.7511 check (center_lng between -180 and 180),
+  is_active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
--- Seed default universities immediately so foreign keys always resolve
-insert into public.universities (id, name, short_name, domain, center_lat, center_lng)
-values
-  ('uni-fast-isb', 'FAST-NUCES Islamabad Campus', 'FAST-ISB', 'nu.edu.pk', 33.6844, 73.0479),
-  ('uni-nust-isb', 'NUST H-12 Islamabad Campus', 'NUST-H12', 'nust.edu.pk', 33.6425, 72.9930),
-  ('uni-comsats-isb', 'COMSATS University Islamabad', 'CUI-ISB', 'comsats.edu.pk', 33.6518, 73.1566)
-on conflict (id) do update set
-  name = excluded.name,
-  short_name = excluded.short_name,
-  domain = excluded.domain,
-  center_lat = excluded.center_lat,
-  center_lng = excluded.center_lng;
-
--- One-row security settings table for P1 Admin TOTP MFA gate
 create table if not exists public.security_settings (
   id int primary key default 1 check (id = 1),
   require_admin_mfa boolean not null default false,
@@ -77,7 +61,7 @@ as $$
 $$;
 
 -- ----------------------------------------------------------------------------
--- 2. Admin Access Requests & Provisioning Audit Log (service_role only)
+-- 2. Admin Access Requests, Provisioning Audit Log & Join-Code Brute-Force Guard
 -- ----------------------------------------------------------------------------
 create table if not exists public.admin_access_requests (
   id uuid primary key default gen_random_uuid(),
@@ -102,24 +86,39 @@ create index if not exists idx_admin_access_req_ip_created
 
 create table if not exists public.admin_provisioning_log (
   id uuid primary key default gen_random_uuid(),
-  action text not null check (action in ('provision', 'revoke', 'reset_password', 'reactivate', 'role_change')),
+  org_id uuid references public.organizations(id) on delete set null,
+  action text not null check (action in (
+    'provision', 'revoke', 'reset_password', 'reactivate', 'role_change',
+    'driver_create', 'driver_reset_password', 'driver_change_login_id',
+    'driver_disable', 'driver_enable', 'driver_force_logout',
+    'bus_assign_driver', 'join_code_rotate', 'student_remove'
+  )),
   target_email text,
   target_user_id uuid,
   operator text not null default current_user,
   request_id uuid references public.admin_access_requests(id) on delete set null,
+  details jsonb not null default '{}'::jsonb,
   at timestamptz not null default now()
 );
 
+create table if not exists public.join_code_attempts (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  failed_count int not null default 0,
+  locked_until timestamptz,
+  updated_at timestamptz not null default now()
+);
+
 -- ----------------------------------------------------------------------------
--- 3. Profiles, Authorization Helpers & Auth Triggers (D1, D2, D3, D4, D6)
+-- 3. Profiles, Students & Drivers
 -- ----------------------------------------------------------------------------
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
+  org_id uuid references public.organizations(id) on delete set null,
   email text,
-  full_name text,
+  full_name text not null default 'UniBus User' check (char_length(trim(full_name)) between 1 and 100),
+  phone text check (phone is null or phone ~ '^\+[1-9][0-9]{7,14}$'),
   avatar_url text,
-  role text not null default 'user' check (role in ('user', 'admin', 'platform_admin')),
-  university_id text not null references public.universities(id) default 'uni-fast-isb',
+  role text not null default 'student' check (role in ('student', 'driver', 'admin', 'platform_admin')),
   is_active boolean not null default true,
   must_change_password boolean not null default false,
   temp_expires_at timestamptz,
@@ -127,396 +126,212 @@ create table if not exists public.profiles (
   provisioned_by text,
   provisioned_at timestamptz,
   provisioned_pwd_hash text,
-  created_at timestamptz not null default now()
-);
-
--- D3: Fresh DB authorization lookup — revocations, password-change gate, temp expiry,
--- email-only provider rule (D6), and optional MFA AAL2 gate (P1) take effect immediately.
-create or replace function public.is_admin()
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select exists (
-    select 1
-    from public.profiles p
-    where p.id = auth.uid()
-      and p.role = 'admin'
-      and p.is_active = true
-      and p.must_change_password = false
-      and not (p.must_change_password and coalesce(p.temp_expires_at, now() - interval '1 second') < now())
-      and (p.temp_expires_at is null or p.temp_expires_at > now())
-      and coalesce(auth.jwt()->'app_metadata'->>'provider', 'email') = 'email'
-      and public.passes_admin_mfa()
-  );
-$$;
-
--- Helper: returns current user's university_id (defaults to 'uni-fast-isb')
-create or replace function public.current_user_university_id()
-returns text
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select coalesce(
-    (select university_id from public.profiles where id = auth.uid()),
-    'uni-fast-isb'
-  );
-$$;
-
--- Helper: returns TRUE only if current user is an active admin AND belongs to target_uni_id.
-create or replace function public.is_university_admin(target_uni_id text)
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select public.is_admin() and exists (
-    select 1
-    from public.profiles p
-    where p.id = auth.uid()
-      and p.university_id = target_uni_id
-  );
-$$;
-
--- D2 & D4: Trigger on auth.users insert.
--- NEVER reads role from raw_user_meta_data. Only assigns 'admin' when service_role
--- sets raw_app_meta_data->>'role' = 'admin' on an email-provider user.
-create or replace function public.handle_new_user()
-returns trigger
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_full_name text;
-  v_avatar text;
-  v_role text := 'user';
-  v_provider text;
-  v_app_role text;
-  v_must_change boolean := false;
-  v_temp_expires timestamptz := null;
-  v_org_name text := null;
-  v_uni_id text := 'uni-fast-isb';
-begin
-  v_full_name := coalesce(
-    nullif(trim(new.raw_user_meta_data->>'full_name'), ''),
-    nullif(trim(new.raw_user_meta_data->>'name'), ''),
-    split_part(coalesce(new.email, 'Campus User'), '@', 1)
-  );
-  v_avatar := new.raw_user_meta_data->>'avatar_url';
-
-  v_provider := coalesce(new.raw_app_meta_data->>'provider', 'email');
-  v_app_role := coalesce(new.raw_app_meta_data->>'role', 'user');
-
-  if v_provider = 'email' and v_app_role in ('admin', 'platform_admin') then
-    v_role := v_app_role;
-    v_must_change := coalesce((new.raw_app_meta_data->>'must_change_password')::boolean, true);
-    if new.raw_app_meta_data ? 'temp_expires_at' then
-      v_temp_expires := (new.raw_app_meta_data->>'temp_expires_at')::timestamptz;
-    end if;
-    v_org_name := nullif(trim(new.raw_app_meta_data->>'org_name'), '');
-    if new.raw_app_meta_data ? 'university_id' and exists (
-      select 1 from public.universities where id = new.raw_app_meta_data->>'university_id'
-    ) then
-      v_uni_id := new.raw_app_meta_data->>'university_id';
-    end if;
-  else
-    v_role := 'user';
-  end if;
-
-  insert into public.profiles (
-    id, email, full_name, avatar_url, role, university_id,
-    is_active, must_change_password, temp_expires_at, org_name,
-    provisioned_pwd_hash, provisioned_at
-  )
-  values (
-    new.id, new.email, v_full_name, v_avatar, v_role, v_uni_id,
-    true, v_must_change, v_temp_expires, v_org_name,
-    case when v_role = 'admin' then new.encrypted_password else null end,
-    case when v_role = 'admin' then now() else null end
-  )
-  on conflict (id) do update set
-    email = excluded.email,
-    full_name = coalesce(public.profiles.full_name, excluded.full_name),
-    avatar_url = coalesce(public.profiles.avatar_url, excluded.avatar_url);
-
-  return new;
-end;
-$$;
-
-drop trigger if exists on_auth_user_created on auth.users;
-create trigger on_auth_user_created
-  after insert on auth.users
-  for each row execute function public.handle_new_user();
-
--- Mirror server-side raw_app_meta_data changes into public.profiles
-create or replace function public.sync_auth_app_metadata_to_profile()
-returns trigger
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_app_role text;
-  v_provider text;
-begin
-  if new.raw_app_meta_data is distinct from old.raw_app_meta_data then
-    v_provider := coalesce(new.raw_app_meta_data->>'provider', 'email');
-    v_app_role := coalesce(new.raw_app_meta_data->>'role', 'user');
-    if v_provider <> 'email' or v_app_role not in ('user', 'admin', 'platform_admin') then
-      v_app_role := 'user';
-    end if;
-
-    update public.profiles
-    set
-      role = v_app_role,
-      must_change_password = coalesce((new.raw_app_meta_data->>'must_change_password')::boolean, must_change_password),
-      temp_expires_at = case
-        when new.raw_app_meta_data ? 'temp_expires_at' and new.raw_app_meta_data->>'temp_expires_at' is not null
-          then (new.raw_app_meta_data->>'temp_expires_at')::timestamptz
-        when new.raw_app_meta_data ? 'temp_expires_at' and new.raw_app_meta_data->>'temp_expires_at' is null
-          then null
-        else temp_expires_at
-      end
-    where id = new.id;
-  end if;
-  return new;
-end;
-$$;
-
-drop trigger if exists on_auth_user_app_meta_updated on auth.users;
-create trigger on_auth_user_app_meta_updated
-  after update of raw_app_meta_data on auth.users
-  for each row execute function public.sync_auth_app_metadata_to_profile();
-
--- BEFORE UPDATE trigger on profiles: blocks clients from mutating privileged columns
--- and logs all role changes to admin_provisioning_log.
-create or replace function public.protect_profile_role_and_university()
-returns trigger
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_jwt_role text := coalesce(current_setting('request.jwt.claim.role', true), '');
-  v_is_service boolean := (
-    auth.uid() is null
-    or v_jwt_role = 'service_role'
-    or current_user in ('postgres', 'supabase_admin', 'supabase_auth_admin')
-  );
-begin
-  if not v_is_service then
-    if new.role is distinct from old.role
-       or new.is_active is distinct from old.is_active
-       or new.must_change_password is distinct from old.must_change_password
-       or new.temp_expires_at is distinct from old.temp_expires_at
-       or new.org_name is distinct from old.org_name
-       or new.provisioned_by is distinct from old.provisioned_by
-       or new.provisioned_at is distinct from old.provisioned_at
-       or new.provisioned_pwd_hash is distinct from old.provisioned_pwd_hash
-    then
-      raise exception 'Permission denied: privileged profile fields are immutable by clients.';
-    end if;
-
-    if old.role = 'admin' and new.university_id is distinct from old.university_id then
-      raise exception 'Permission denied: admin accounts are locked to their assigned university.';
-    end if;
-  end if;
-
-  if new.role is distinct from old.role then
-    insert into public.admin_provisioning_log (action, target_email, target_user_id, operator, at)
-    values ('role_change', new.email, new.id, coalesce(v_jwt_role, current_user), now());
-  end if;
-
-  return new;
-end;
-$$;
-
-drop trigger if exists trg_protect_profile_role on public.profiles;
-create trigger trg_protect_profile_role
-  before update on public.profiles
-  for each row execute function public.protect_profile_role_and_university();
-
--- RPC: complete_password_change() — verifies auth.users.encrypted_password <> provisioned_pwd_hash
-create or replace function public.complete_password_change()
-returns void
-language plpgsql
-security definer
-set search_path = public, auth
-as $$
-declare
-  v_uid uuid := auth.uid();
-  v_profile public.profiles%rowtype;
-  v_current_hash text;
-begin
-  if v_uid is null then
-    raise exception 'Not authenticated';
-  end if;
-
-  select * into v_profile
-  from public.profiles
-  where id = v_uid
-  for update;
-
-  if not found then
-    raise exception 'Profile not found';
-  end if;
-
-  if v_profile.role <> 'admin' or not v_profile.is_active then
-    raise exception 'Permission denied';
-  end if;
-
-  if v_profile.temp_expires_at is not null and v_profile.temp_expires_at < now() then
-    raise exception 'Temporary credentials have expired. Please contact support.';
-  end if;
-
-  select u.encrypted_password into v_current_hash
-  from auth.users u
-  where u.id = v_uid;
-
-  if v_current_hash is null then
-    raise exception 'Authentication record not found';
-  end if;
-
-  if v_profile.provisioned_pwd_hash is not null and v_current_hash = v_profile.provisioned_pwd_hash then
-    raise exception 'Password has not been changed from the temporary password.';
-  end if;
-
-  update public.profiles
-  set
-    must_change_password = false,
-    temp_expires_at = null,
-    provisioned_pwd_hash = v_current_hash
-  where id = v_uid;
-
-  update auth.users
-  set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb)
-    || jsonb_build_object('must_change_password', false, 'temp_expires_at', null)
-  where id = v_uid;
-end;
-$$;
-
--- ----------------------------------------------------------------------------
--- 4. Sections, Locations & Routes (Scoped by university_id)
--- ----------------------------------------------------------------------------
-create table if not exists public.sections (
-  id uuid primary key default gen_random_uuid(),
-  university_id text not null references public.universities(id) on delete cascade default public.current_user_university_id(),
-  name text not null,
-  description text,
-  icon text,
-  sort_order int not null default 0,
-  created_at timestamptz not null default now(),
-  unique (university_id, name)
-);
-
-create index if not exists idx_sections_uni_sort on public.sections(university_id, sort_order);
-
-create table if not exists public.locations (
-  id uuid primary key default gen_random_uuid(),
-  university_id text not null references public.universities(id) on delete cascade default public.current_user_university_id(),
-  section_id uuid not null references public.sections(id) on delete cascade,
-  name text not null check (char_length(trim(name)) between 1 and 100),
-  building text,
-  floor text,
-  room_number text,
-  description text check (description is null or char_length(description) <= 1000),
-  image_url text,
-  keywords text[] not null default '{}',
-  lat double precision not null check (lat >= -90 and lat <= 90),
-  lng double precision not null check (lng >= -180 and lng <= 180),
-  accuracy_m real check (accuracy_m is null or (accuracy_m >= 0 and accuracy_m <= 10000)),
-  capture_source text check (capture_source is null or capture_source in ('gps', 'maps_link', 'coordinates', 'map_pin', 'plus_code', 'import')),
-  captured_by uuid references public.profiles(id) on delete set null,
-  captured_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
-create index if not exists idx_locations_uni_section on public.locations(university_id, section_id);
-create index if not exists idx_locations_name_trgm on public.locations using gin (name gin_trgm_ops);
-create index if not exists idx_locations_building_trgm on public.locations using gin (building gin_trgm_ops);
-create index if not exists idx_locations_room_trgm on public.locations using gin (room_number gin_trgm_ops);
-create index if not exists idx_locations_keywords_gin on public.locations using gin (keywords);
+create index if not exists idx_profiles_org_role on public.profiles(org_id, role);
 
--- Ensure locations.university_id always matches its parent section's university_id
--- and captured_by is always stamped from auth.uid()
-create or replace function public.sync_location_university()
-returns trigger
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_sec_uni text;
-begin
-  select university_id into v_sec_uni from public.sections where id = new.section_id;
-  if v_sec_uni is null then
-    raise exception 'Parent section not found';
-  end if;
-  new.university_id := v_sec_uni;
-  new.updated_at := now();
-  if auth.uid() is not null then
-    new.captured_by := auth.uid();
-  end if;
-  if new.capture_source is not null and new.captured_at is null then
-    new.captured_at := now();
-  end if;
-  return new;
-end;
-$$;
+create table if not exists public.drivers (
+  profile_id uuid primary key references public.profiles(id) on delete cascade,
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  login_id text unique not null check (login_id ~ '^[a-z0-9][a-z0-9._-]{3,29}$'),
+  contact_phone text not null check (contact_phone ~ '^\+[1-9][0-9]{7,14}$'),
+  license_no text check (license_no is null or char_length(trim(license_no)) <= 40),
+  photo_url text,
+  is_active boolean not null default true,
+  credential_hash_snapshot text,
+  last_login_at timestamptz,
+  created_by uuid references public.profiles(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
 
-drop trigger if exists trg_sync_location_university on public.locations;
-create trigger trg_sync_location_university
-  before insert or update on public.locations
-  for each row execute function public.sync_location_university();
+create index if not exists idx_drivers_org on public.drivers(org_id);
+
+-- ----------------------------------------------------------------------------
+-- 4. Buses, Driver Assignment History, Routes, Route Stops & Schedules
+-- ----------------------------------------------------------------------------
+create table if not exists public.buses (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  bus_number text not null check (bus_number ~ '^[A-Z0-9]{1,10}$'),
+  number_plate text not null check (number_plate ~ '^[A-Z0-9][A-Z0-9 -]{2,14}$'),
+  capacity int not null default 50 check (capacity between 5 and 120),
+  status text not null default 'active' check (status in ('active', 'inactive', 'maintenance')),
+  assigned_driver_id uuid unique references public.drivers(profile_id) on delete set null,
+  notes text check (notes is null or char_length(notes) <= 500),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (org_id, bus_number),
+  unique (org_id, number_plate)
+);
+
+create index if not exists idx_buses_org_status on public.buses(org_id, status);
+
+create table if not exists public.bus_driver_history (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  bus_id uuid not null references public.buses(id) on delete cascade,
+  driver_id uuid references public.drivers(profile_id) on delete set null,
+  assigned_by uuid references public.profiles(id) on delete set null,
+  assigned_at timestamptz not null default now(),
+  unassigned_at timestamptz
+);
 
 create table if not exists public.routes (
   id uuid primary key default gen_random_uuid(),
-  university_id text not null references public.universities(id) on delete cascade default public.current_user_university_id(),
-  location_id uuid unique not null references public.locations(id) on delete cascade,
-  origin_label text not null default 'Main Campus Gate',
-  waypoints jsonb not null default '[]'::jsonb,
-  distance_m double precision not null default 0,
-  method text not null default 'manual' check (method in ('gps', 'manual')),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  bus_id uuid unique not null references public.buses(id) on delete cascade,
+  name text not null check (char_length(trim(name)) between 2 and 120),
+  geometry_outbound jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(geometry_outbound) = 'array' and jsonb_array_length(geometry_outbound) <= 2000),
+  geometry_inbound jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(geometry_inbound) = 'array' and jsonb_array_length(geometry_inbound) <= 2000),
+  geometry_source text not null default 'straight'
+    check (geometry_source in ('recorded', 'routed', 'straight')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.route_stops (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  route_id uuid not null references public.routes(id) on delete cascade,
+  name text not null check (char_length(trim(name)) between 1 and 100),
+  lat double precision not null check (lat between -90 and 90),
+  lng double precision not null check (lng between -180 and 180),
+  seq int not null check (seq between 1 and 60),
+  offset_min int not null default 0 check (offset_min between 0 and 600),
+  inbound_offset_min int check (inbound_offset_min is null or inbound_offset_min between 0 and 600),
+  dwell_sec int not null default 45 check (dwell_sec between 0 and 900),
+  is_terminal boolean not null default false,
+  accuracy_m real check (accuracy_m is null or (accuracy_m >= 0 and accuracy_m <= 10000)),
+  capture_source text check (capture_source is null or capture_source in ('gps', 'maps_link', 'coordinates', 'map_pin', 'plus_code', 'import')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (route_id, seq)
+);
+
+create index if not exists idx_route_stops_route_seq on public.route_stops(route_id, seq);
+
+create table if not exists public.students (
+  profile_id uuid primary key references public.profiles(id) on delete cascade,
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  bus_id uuid references public.buses(id) on delete set null,
+  boarding_stop_id uuid references public.route_stops(id) on delete set null,
+  status text not null default 'active' check (status in ('active', 'pending', 'removed')),
+  bus_changed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_students_org_bus on public.students(org_id, bus_id);
+
+create table if not exists public.schedules (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  bus_id uuid not null references public.buses(id) on delete cascade,
+  direction text not null check (direction in ('outbound', 'inbound')),
+  depart_time time not null,
+  days int[] not null default '{1,2,3,4,5}',
+  is_active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- ----------------------------------------------------------------------------
+-- 5. Trips, Trip Events, Bus Positions, Notifications & Device Tokens
+-- ----------------------------------------------------------------------------
+create table if not exists public.trips (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  bus_id uuid not null references public.buses(id) on delete cascade,
+  driver_id uuid not null references public.drivers(profile_id) on delete restrict,
+  route_id uuid not null references public.routes(id) on delete restrict,
+  direction text not null check (direction in ('outbound', 'inbound')),
+  status text not null default 'active' check (status in ('active', 'completed', 'cancelled')),
+  delay_minutes int not null default 0 check (delay_minutes between 0 and 600),
+  delay_reason text check (delay_reason is null or char_length(delay_reason) <= 120),
+  started_at timestamptz not null default now(),
+  ended_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Hard requirement: at most ONE active trip per bus and ONE active trip per driver
+create unique index if not exists idx_trips_one_active_per_bus
+  on public.trips (bus_id) where (status = 'active');
+create unique index if not exists idx_trips_one_active_per_driver
+  on public.trips (driver_id) where (status = 'active');
+create index if not exists idx_trips_org_status on public.trips(org_id, status);
+
+create table if not exists public.trip_events (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  trip_id uuid not null references public.trips(id) on delete cascade,
+  type text not null check (type in (
+    'trip_started', 'stop_arrived', 'stop_departed', 'approaching',
+    'delay_reported', 'signal_lost', 'signal_restored', 'trip_ended'
+  )),
+  stop_id uuid references public.route_stops(id) on delete set null,
+  payload jsonb not null default '{}'::jsonb,
+  at timestamptz not null default now()
+);
+
+create index if not exists idx_trip_events_trip_at on public.trip_events(trip_id, at asc);
+
+create table if not exists public.bus_positions (
+  bus_id uuid primary key references public.buses(id) on delete cascade,
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  trip_id uuid not null references public.trips(id) on delete cascade,
+  lat double precision not null check (lat between -90 and 90),
+  lng double precision not null check (lng between -180 and 180),
+  heading real not null default 0 check (heading between 0 and 360),
+  speed_mps real not null default 0 check (speed_mps between 0 and 45),
+  accuracy_m real check (accuracy_m is null or (accuracy_m >= 0 and accuracy_m <= 5000)),
+  captured_at timestamptz not null,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_bus_positions_org on public.bus_positions(org_id);
+
+create table if not exists public.notifications (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  user_id uuid references public.profiles(id) on delete cascade,
+  bus_id uuid references public.buses(id) on delete cascade,
+  kind text not null check (kind in (
+    'trip_started', 'approaching', 'delay_reported',
+    'signal_lost', 'signal_restored', 'trip_ended',
+    'announcement', 'system'
+  )),
+  title text not null check (char_length(trim(title)) between 1 and 140),
+  body text not null check (char_length(trim(body)) between 1 and 500),
+  data jsonb not null default '{}'::jsonb,
+  read_at timestamptz,
   created_at timestamptz not null default now()
 );
 
--- Ensure routes.university_id always matches its parent location's university_id
-create or replace function public.sync_route_university()
-returns trigger
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_loc_uni text;
-begin
-  select university_id into v_loc_uni from public.locations where id = new.location_id;
-  if v_loc_uni is null then
-    raise exception 'Parent location not found';
-  end if;
-  new.university_id := v_loc_uni;
-  return new;
-end;
-$$;
+create index if not exists idx_notifications_org_created
+  on public.notifications(org_id, created_at desc);
 
-drop trigger if exists trg_sync_route_university on public.routes;
-create trigger trg_sync_route_university
-  before insert or update on public.routes
-  for each row execute function public.sync_route_university();
+create table if not exists public.device_tokens (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  org_id uuid references public.organizations(id) on delete cascade,
+  platform text not null check (platform in ('android', 'ios', 'web')),
+  token text not null check (char_length(trim(token)) between 10 and 512),
+  updated_at timestamptz not null default now(),
+  unique (user_id, token)
+);
 
 -- ----------------------------------------------------------------------------
--- 5. Support Threads & Messages (Scoped by university_id)
+-- 6. Support Chat & RAG Knowledge Base
 -- ----------------------------------------------------------------------------
 create table if not exists public.support_threads (
   id uuid primary key default gen_random_uuid(),
-  university_id text not null references public.universities(id) on delete cascade default public.current_user_university_id(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
   user_id uuid not null references auth.users(id) on delete cascade,
   user_name text not null,
   subject text not null,
@@ -525,15 +340,15 @@ create table if not exists public.support_threads (
   created_at timestamptz not null default now()
 );
 
-create index if not exists idx_support_threads_uni_last_msg
-  on public.support_threads(university_id, last_message_at desc);
+create index if not exists idx_support_threads_org_last_msg
+  on public.support_threads(org_id, last_message_at desc);
 
 create table if not exists public.support_messages (
   id uuid primary key default gen_random_uuid(),
   thread_id uuid not null references public.support_threads(id) on delete cascade,
   sender_id uuid not null references auth.users(id) on delete cascade,
-  sender_role text not null check (sender_role in ('user', 'admin')),
-  body text not null,
+  sender_role text not null check (sender_role in ('student', 'driver', 'admin', 'user')),
+  body text not null check (char_length(trim(body)) between 1 and 2000),
   read_at timestamptz,
   created_at timestamptz not null default now()
 );
@@ -541,43 +356,6 @@ create table if not exists public.support_messages (
 create index if not exists idx_support_messages_thread_created
   on public.support_messages(thread_id, created_at asc);
 
--- RPC: mark_thread_read(p_thread_id uuid) — marks messages from the OTHER party as read
-create or replace function public.mark_thread_read(p_thread_id uuid)
-returns void
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_is_admin boolean;
-  v_thread_user uuid;
-  v_thread_uni text;
-begin
-  select user_id, university_id into v_thread_user, v_thread_uni
-  from public.support_threads
-  where id = p_thread_id;
-
-  if not found then
-    return;
-  end if;
-
-  v_is_admin := public.is_university_admin(v_thread_uni);
-
-  if not v_is_admin and v_thread_user <> auth.uid() then
-    raise exception 'Permission denied';
-  end if;
-
-  update public.support_messages
-  set read_at = now()
-  where thread_id = p_thread_id
-    and read_at is null
-    and sender_role = case when v_is_admin then 'user' else 'admin' end;
-end;
-$$;
-
--- ----------------------------------------------------------------------------
--- 6. Knowledge Base Chunks (RAG) & Logs
--- ----------------------------------------------------------------------------
 create table if not exists public.kb_chunks (
   id uuid primary key default gen_random_uuid(),
   doc_title text not null,
@@ -621,7 +399,7 @@ $$;
 create table if not exists public.navigator_logs (
   id uuid primary key default gen_random_uuid(),
   user_id uuid references auth.users(id) on delete set null,
-  university_id text,
+  org_id uuid references public.organizations(id) on delete set null,
   question text not null,
   top_similarity float,
   answered boolean not null default false,
@@ -629,55 +407,1175 @@ create table if not exists public.navigator_logs (
 );
 
 -- ----------------------------------------------------------------------------
--- 7. Row Level Security & Column-Level Privilege Lockdown
+-- 7. Authorization Helper Functions (SECURITY DEFINER, search_path = public)
 -- ----------------------------------------------------------------------------
-alter table public.universities enable row level security;
+
+-- Returns current user's org_id from profiles
+create or replace function public.current_org()
+returns uuid
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select org_id from public.profiles where id = auth.uid();
+$$;
+
+-- Fresh DB lookup for Admin authorization (D3)
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.profiles p
+    where p.id = auth.uid()
+      and p.role = 'admin'
+      and p.is_active = true
+      and p.org_id is not null
+      and p.must_change_password = false
+      and (p.temp_expires_at is null or p.temp_expires_at > now())
+      and coalesce(auth.jwt()->'app_metadata'->>'provider', 'email') = 'email'
+      and public.passes_admin_mfa()
+  );
+$$;
+
+create or replace function public.is_org_admin(target_org_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select public.is_admin() and exists (
+    select 1
+    from public.profiles p
+    where p.id = auth.uid()
+      and p.org_id = target_org_id
+  );
+$$;
+
+-- Hard requirement: Driver Credential Lock
+-- Compares auth.users.encrypted_password against drivers.credential_hash_snapshot.
+-- If a driver calls auth.updateUser() to change their password outside admin control,
+-- driver_credentials_valid() immediately returns FALSE and locks them out of all driver actions!
+create or replace function public.driver_credentials_valid()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, auth
+as $$
+  select exists (
+    select 1
+    from public.drivers d
+    join public.profiles p on p.id = d.profile_id
+    join auth.users u on u.id = d.profile_id
+    where d.profile_id = auth.uid()
+      and p.role = 'driver'
+      and p.is_active = true
+      and d.is_active = true
+      and d.credential_hash_snapshot is not null
+      and u.encrypted_password = d.credential_hash_snapshot
+  );
+$$;
+
+create or replace function public.is_driver()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select public.driver_credentials_valid();
+$$;
+
+create or replace function public.is_student()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.profiles p
+    where p.id = auth.uid()
+      and p.role = 'student'
+      and p.is_active = true
+  );
+$$;
+
+create or replace function public.current_student_bus_id()
+returns uuid
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select s.bus_id
+  from public.students s
+  join public.profiles p on p.id = s.profile_id
+  where s.profile_id = auth.uid()
+    and p.role = 'student'
+    and p.is_active = true
+    and s.status = 'active';
+$$;
+
+create or replace function public.current_driver_bus_id()
+returns uuid
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select b.id
+  from public.buses b
+  where b.assigned_driver_id = auth.uid()
+    and public.is_driver();
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 8. Auth Triggers & Profile / Bus Integrity Triggers
+-- ----------------------------------------------------------------------------
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_full_name text;
+  v_phone text;
+  v_role text := 'student';
+  v_org_id uuid := null;
+  v_app_role text;
+  v_must_change boolean := false;
+  v_temp_expires timestamptz := null;
+  v_org_name text := null;
+begin
+  v_full_name := coalesce(
+    nullif(trim(new.raw_user_meta_data->>'full_name'), ''),
+    nullif(trim(new.raw_user_meta_data->>'name'), ''),
+    split_part(coalesce(new.email, coalesce(new.phone, 'UniBus Student')), '@', 1)
+  );
+  v_phone := nullif(trim(coalesce(new.phone, new.raw_user_meta_data->>'phone')), '');
+  if v_phone is not null and v_phone !~ '^\+' then
+    v_phone := '+' || v_phone;
+  end if;
+
+  -- Server-only raw_app_meta_data inspection (clients can never write raw_app_meta_data)
+  v_app_role := coalesce(new.raw_app_meta_data->>'role', 'student');
+  if v_app_role in ('admin', 'driver', 'platform_admin') then
+    v_role := v_app_role;
+  else
+    v_role := 'student';
+  end if;
+
+  if new.raw_app_meta_data ? 'org_id' and (new.raw_app_meta_data->>'org_id') ~* '^[0-9a-f-]{36}$' then
+    v_org_id := (new.raw_app_meta_data->>'org_id')::uuid;
+  end if;
+
+  if v_role = 'admin' then
+    v_must_change := coalesce((new.raw_app_meta_data->>'must_change_password')::boolean, true);
+    if new.raw_app_meta_data ? 'temp_expires_at' and new.raw_app_meta_data->>'temp_expires_at' is not null then
+      v_temp_expires := (new.raw_app_meta_data->>'temp_expires_at')::timestamptz;
+    end if;
+    v_org_name := nullif(trim(new.raw_app_meta_data->>'org_name'), '');
+  end if;
+
+  insert into public.profiles (
+    id, org_id, email, full_name, phone, role, is_active,
+    must_change_password, temp_expires_at, org_name,
+    provisioned_pwd_hash, provisioned_at
+  )
+  values (
+    new.id, v_org_id, new.email, v_full_name, v_phone, v_role, true,
+    v_must_change, v_temp_expires, v_org_name,
+    case when v_role = 'admin' then new.encrypted_password else null end,
+    case when v_role = 'admin' then now() else null end
+  )
+  on conflict (id) do update set
+    email = coalesce(excluded.email, public.profiles.email),
+    phone = coalesce(excluded.phone, public.profiles.phone),
+    full_name = coalesce(public.profiles.full_name, excluded.full_name);
+
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+create or replace function public.protect_profile_privileged_columns()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_jwt_role text := coalesce(current_setting('request.jwt.claim.role', true), '');
+  v_is_service boolean := (
+    auth.uid() is null
+    or v_jwt_role = 'service_role'
+    or current_user in ('postgres', 'supabase_admin', 'supabase_auth_admin')
+  );
+begin
+  new.updated_at := now();
+  if not v_is_service then
+    if new.role is distinct from old.role
+       or new.org_id is distinct from old.org_id
+       or new.is_active is distinct from old.is_active
+       or new.must_change_password is distinct from old.must_change_password
+       or new.temp_expires_at is distinct from old.temp_expires_at
+       or new.org_name is distinct from old.org_name
+       or new.provisioned_by is distinct from old.provisioned_by
+       or new.provisioned_at is distinct from old.provisioned_at
+       or new.provisioned_pwd_hash is distinct from old.provisioned_pwd_hash
+    then
+      raise exception 'Permission denied: privileged profile fields are immutable by clients.';
+    end if;
+  end if;
+
+  if new.role is distinct from old.role then
+    insert into public.admin_provisioning_log (org_id, action, target_email, target_user_id, operator, at)
+    values (new.org_id, 'role_change', new.email, new.id, coalesce(v_jwt_role, current_user), now());
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_protect_profile_role on public.profiles;
+create trigger trg_protect_profile_role
+  before update on public.profiles
+  for each row execute function public.protect_profile_privileged_columns();
+
+-- Normalize bus_number and number_plate to UPPERCASE, block deletion during active trip,
+-- and record driver assignment changes in bus_driver_history.
+create or replace function public.handle_bus_normalization_and_history()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if tg_op = 'DELETE' then
+    if exists (select 1 from public.trips where bus_id = old.id and status = 'active') then
+      raise exception 'Cannot delete or archive bus % while a trip is active.', old.bus_number;
+    end if;
+    return old;
+  end if;
+
+  new.bus_number := upper(trim(new.bus_number));
+  new.number_plate := upper(regexp_replace(trim(new.number_plate), '\s+', ' ', 'g'));
+  new.updated_at := now();
+
+  if tg_op = 'UPDATE' and new.status <> 'active' and old.status = 'active' then
+    if exists (select 1 from public.trips where bus_id = new.id and status = 'active') then
+      raise exception 'Cannot deactivate bus % while a trip is active.', new.bus_number;
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_bus_normalize on public.buses;
+create trigger trg_bus_normalize
+  before insert or update or delete on public.buses
+  for each row execute function public.handle_bus_normalization_and_history();
+
+create or replace function public.log_bus_driver_assignment()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if tg_op = 'INSERT' and new.assigned_driver_id is not null then
+    insert into public.bus_driver_history (org_id, bus_id, driver_id, assigned_by)
+    values (new.org_id, new.id, new.assigned_driver_id, auth.uid());
+  elsif tg_op = 'UPDATE' and new.assigned_driver_id is distinct from old.assigned_driver_id then
+    if old.assigned_driver_id is not null then
+      update public.bus_driver_history
+      set unassigned_at = now()
+      where bus_id = new.id
+        and driver_id = old.assigned_driver_id
+        and unassigned_at is null;
+    end if;
+    if new.assigned_driver_id is not null then
+      insert into public.bus_driver_history (org_id, bus_id, driver_id, assigned_by)
+      values (new.org_id, new.id, new.assigned_driver_id, auth.uid());
+    end if;
+    insert into public.admin_provisioning_log (
+      org_id, action, target_user_id, operator, details
+    ) values (
+      new.org_id, 'bus_assign_driver', new.assigned_driver_id, coalesce(auth.uid()::text, current_user),
+      jsonb_build_object('bus_id', new.id, 'bus_number', new.bus_number, 'previous_driver_id', old.assigned_driver_id)
+    );
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_bus_driver_history on public.buses;
+create trigger trg_bus_driver_history
+  after insert or update of assigned_driver_id on public.buses
+  for each row execute function public.log_bus_driver_assignment();
+
+-- Enforce max 60 stops per route
+create or replace function public.enforce_route_stops_limit()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_count int;
+  v_route_org uuid;
+begin
+  select org_id into v_route_org from public.routes where id = new.route_id;
+  if v_route_org is null then
+    raise exception 'Route not found';
+  end if;
+  new.org_id := v_route_org;
+  new.updated_at := now();
+
+  if tg_op = 'INSERT' then
+    select count(*) into v_count from public.route_stops where route_id = new.route_id;
+    if v_count >= 60 then
+      raise exception 'A route cannot have more than 60 stops.';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_route_stops_limit on public.route_stops;
+create trigger trg_route_stops_limit
+  before insert or update on public.route_stops
+  for each row execute function public.enforce_route_stops_limit();
+
+-- ----------------------------------------------------------------------------
+-- 9. Bus Position Validation & Realtime Broadcast Trigger
+-- ----------------------------------------------------------------------------
+-- Validates:
+--  1. lat/lng range, speed <= 45 m/s
+--  2. captured_at not > 2 min in the future
+--  3. captured_at not older than stored row (rejects out-of-order pings)
+--  4. min 1 s between updates
+--  5. rejects teleports (implied haversine speed > 150 m/s)
+--  6. only while an active trip exists on that bus
+create or replace function public.validate_and_broadcast_bus_position()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_trip public.trips%rowtype;
+  v_dt_sec double precision;
+  v_dist_m double precision;
+  v_implied_speed double precision;
+  v_payload jsonb;
+begin
+  if new.lat < -90 or new.lat > 90 or new.lng < -180 or new.lng > 180 then
+    raise exception 'Invalid GPS coordinates: out of range.';
+  end if;
+
+  if new.speed_mps < 0 or new.speed_mps > 45 then
+    raise exception 'Invalid speed_mps: must be between 0 and 45 m/s.';
+  end if;
+
+  if new.captured_at > (now() + interval '2 minutes') then
+    raise exception 'Invalid captured_at: timestamp is more than 2 minutes in the future.';
+  end if;
+
+  select * into v_trip
+  from public.trips
+  where id = new.trip_id
+    and bus_id = new.bus_id
+    and status = 'active';
+
+  if not found then
+    raise exception 'Position rejected: no active trip found for this bus.';
+  end if;
+
+  new.org_id := v_trip.org_id;
+  new.updated_at := now();
+
+  if tg_op = 'UPDATE' and old.captured_at is not null and old.trip_id = new.trip_id then
+    v_dt_sec := extract(epoch from (new.captured_at - old.captured_at));
+    if v_dt_sec <= 0 then
+      raise exception 'Stale or out-of-order position ping ignored.';
+    end if;
+    if v_dt_sec < 1.0 then
+      raise exception 'Rate limit: minimum 1 second required between position updates.';
+    end if;
+
+    -- Haversine distance in meters between old and new position
+    v_dist_m := 2 * 6371000 * asin(sqrt(
+      power(sin(radians(new.lat - old.lat) / 2), 2) +
+      cos(radians(old.lat)) * cos(radians(new.lat)) *
+      power(sin(radians(new.lng - old.lng) / 2), 2)
+    ));
+    v_implied_speed := v_dist_m / v_dt_sec;
+    if v_implied_speed > 150.0 and v_dist_m > 300.0 then
+      raise exception 'Teleport rejected: implied speed (% m/s) exceeds 150 m/s.', round(v_implied_speed::numeric, 1);
+    end if;
+  end if;
+
+  -- Broadcast minimal payload to private Realtime topics:
+  --   bus:<bus_id> and org:<org_id>:fleet
+  v_payload := jsonb_build_object(
+    'bus_id', new.bus_id,
+    'trip_id', new.trip_id,
+    'lat', new.lat,
+    'lng', new.lng,
+    'heading', new.heading,
+    'speed', new.speed_mps,
+    'captured_at', new.captured_at
+  );
+
+  begin
+    perform realtime.send(v_payload, 'position', 'bus:' || new.bus_id::text, true);
+    perform realtime.send(v_payload, 'position', 'org:' || new.org_id::text || ':fleet', true);
+  exception when others then
+    -- Safe fallback if realtime.send signature differs on local Postgres test container
+    null;
+  end;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_validate_bus_position on public.bus_positions;
+create trigger trg_validate_bus_position
+  before insert or update on public.bus_positions
+  for each row execute function public.validate_and_broadcast_bus_position();
+
+-- ----------------------------------------------------------------------------
+-- 10. Core RPCs (SECURITY DEFINER, validate auth.uid(), zero role/org/user args)
+-- ----------------------------------------------------------------------------
+
+-- RPC 1: complete_password_change() for newly provisioned admins
+create or replace function public.complete_password_change()
+returns void
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_profile public.profiles%rowtype;
+  v_current_hash text;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  select * into v_profile from public.profiles where id = v_uid for update;
+  if not found or v_profile.role <> 'admin' or not v_profile.is_active then
+    raise exception 'Permission denied';
+  end if;
+
+  if v_profile.temp_expires_at is not null and v_profile.temp_expires_at < now() then
+    raise exception 'Temporary credentials have expired. Please contact support.';
+  end if;
+
+  select u.encrypted_password into v_current_hash from auth.users u where u.id = v_uid;
+  if v_profile.provisioned_pwd_hash is not null and v_current_hash = v_profile.provisioned_pwd_hash then
+    raise exception 'Password has not been changed from the temporary password.';
+  end if;
+
+  update public.profiles
+  set must_change_password = false, temp_expires_at = null, provisioned_pwd_hash = v_current_hash
+  where id = v_uid;
+
+  update auth.users
+  set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb)
+    || jsonb_build_object('must_change_password', false, 'temp_expires_at', null)
+  where id = v_uid;
+end;
+$$;
+
+-- RPC 2: join_org(p_join_code text, p_full_name text default null)
+-- Student onboarding: validates join code with 5-attempt lockout, sets profiles.org_id
+-- and creates the initial students row.
+create or replace function public.join_org(
+  p_join_code text,
+  p_full_name text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_profile public.profiles%rowtype;
+  v_attempt public.join_code_attempts%rowtype;
+  v_org public.organizations%rowtype;
+  v_clean_code text := upper(trim(coalesce(p_join_code, '')));
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  select * into v_profile from public.profiles where id = v_uid for update;
+  if not found or v_profile.role <> 'student' or not v_profile.is_active then
+    raise exception 'Only active student accounts can join a university via join code.';
+  end if;
+
+  -- Check brute-force lockout (5 failures -> 15 min lockout)
+  select * into v_attempt from public.join_code_attempts where user_id = v_uid;
+  if found and v_attempt.locked_until is not null and v_attempt.locked_until > now() then
+    raise exception 'Too many invalid join code attempts. Please try again in 15 minutes.';
+  end if;
+
+  select * into v_org
+  from public.organizations
+  where upper(join_code) = v_clean_code
+    and is_active = true;
+
+  if not found then
+    insert into public.join_code_attempts (user_id, failed_count, locked_until, updated_at)
+    values (v_uid, 1, null, now())
+    on conflict (user_id) do update set
+      failed_count = public.join_code_attempts.failed_count + 1,
+      locked_until = case
+        when public.join_code_attempts.failed_count + 1 >= 5 then now() + interval '15 minutes'
+        else null
+      end,
+      updated_at = now();
+    raise exception 'Invalid university join code. Please check with your transport office.';
+  end if;
+
+  -- Reset failed attempts
+  delete from public.join_code_attempts where user_id = v_uid;
+
+  update public.profiles
+  set
+    org_id = v_org.id,
+    org_name = v_org.name,
+    full_name = coalesce(nullif(trim(p_full_name), ''), full_name),
+    updated_at = now()
+  where id = v_uid;
+
+  insert into public.students (profile_id, org_id, status)
+  values (v_uid, v_org.id, 'active')
+  on conflict (profile_id) do update set
+    org_id = excluded.org_id,
+    status = 'active',
+    updated_at = now();
+
+  return jsonb_build_object(
+    'org_id', v_org.id,
+    'name', v_org.name,
+    'slug', v_org.slug,
+    'city', v_org.city
+  );
+end;
+$$;
+
+-- RPC 3: set_student_bus(p_bus_id uuid, p_stop_id uuid default null)
+-- Enforces the 7-day cooldown rule when a student changes from one assigned bus to another.
+create or replace function public.set_student_bus(
+  p_bus_id uuid,
+  p_stop_id uuid default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_student public.students%rowtype;
+  v_bus public.buses%rowtype;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  select * into v_student from public.students where profile_id = v_uid for update;
+  if not found or v_student.status <> 'active' then
+    raise exception 'Student record not active. Please join your university first.';
+  end if;
+
+  select * into v_bus
+  from public.buses
+  where id = p_bus_id
+    and org_id = v_student.org_id
+    and status = 'active';
+
+  if not found then
+    raise exception 'Selected bus is not active in your university.';
+  end if;
+
+  -- Enforce 7-day cooldown if changing from an existing bus_id to a different bus_id
+  if v_student.bus_id is not null
+     and v_student.bus_id <> p_bus_id
+     and v_student.bus_changed_at is not null
+     and v_student.bus_changed_at > (now() - interval '7 days')
+  then
+    raise exception 'You can only change your assigned bus once every 7 days. Please contact your transport admin for an immediate change.';
+  end if;
+
+  if p_stop_id is not null then
+    if not exists (
+      select 1
+      from public.route_stops rs
+      join public.routes r on r.id = rs.route_id
+      where rs.id = p_stop_id
+        and r.bus_id = p_bus_id
+    ) then
+      raise exception 'Selected boarding stop does not belong to this bus route.';
+    end if;
+  end if;
+
+  update public.students
+  set
+    bus_id = p_bus_id,
+    boarding_stop_id = p_stop_id,
+    bus_changed_at = case
+      when v_student.bus_id is distinct from p_bus_id then now()
+      else bus_changed_at
+    end,
+    updated_at = now()
+  where profile_id = v_uid;
+end;
+$$;
+
+-- RPC 4: rotate_org_join_code(p_new_code text default null) — Admin only
+create or replace function public.rotate_org_join_code(p_new_code text default null)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_org_id uuid := public.current_org();
+  v_code text;
+begin
+  if not public.is_admin() or v_org_id is null then
+    raise exception 'Permission denied: only university admins can rotate the join code.';
+  end if;
+
+  v_code := coalesce(
+    nullif(upper(trim(p_new_code)), ''),
+    upper(substr(encode(gen_random_bytes(5), 'hex'), 1, 8))
+  );
+
+  if v_code !~ '^[A-Z0-9]{6,16}$' then
+    raise exception 'Join code must be 6-16 uppercase alphanumeric characters.';
+  end if;
+
+  update public.organizations
+  set join_code = v_code, updated_at = now()
+  where id = v_org_id;
+
+  insert into public.admin_provisioning_log (org_id, action, operator, details)
+  values (v_org_id, 'join_code_rotate', auth.uid()::text, jsonb_build_object('new_join_code', v_code));
+
+  return v_code;
+end;
+$$;
+
+-- RPC 5: get_bus_driver_contact(p_bus_id uuid)
+-- Returns driver's name, photo, and contact_phone ONLY to an admin of that org
+-- or an active student assigned to p_bus_id.
+create or replace function public.get_bus_driver_contact(p_bus_id uuid)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_bus public.buses%rowtype;
+  v_driver public.drivers%rowtype;
+  v_profile public.profiles%rowtype;
+begin
+  select * into v_bus from public.buses where id = p_bus_id;
+  if not found then
+    return null;
+  end if;
+
+  if not (
+    public.is_org_admin(v_bus.org_id)
+    or public.current_student_bus_id() = p_bus_id
+    or public.current_driver_bus_id() = p_bus_id
+  ) then
+    raise exception 'Permission denied';
+  end if;
+
+  if v_bus.assigned_driver_id is null then
+    return null;
+  end if;
+
+  select * into v_driver from public.drivers where profile_id = v_bus.assigned_driver_id;
+  select * into v_profile from public.profiles where id = v_bus.assigned_driver_id;
+
+  return jsonb_build_object(
+    'driver_id', v_driver.profile_id,
+    'full_name', coalesce(v_profile.full_name, 'Bus Driver'),
+    'contact_phone', v_driver.contact_phone,
+    'photo_url', coalesce(v_driver.photo_url, v_profile.avatar_url),
+    'bus_number', v_bus.bus_number,
+    'number_plate', v_bus.number_plate
+  );
+end;
+$$;
+
+-- RPC 6: start_trip(p_direction text)
+-- Checks: caller is an active driver with valid credential snapshot, assigned to an
+-- active bus whose route has >= 2 stops, and no active trip exists on that bus/driver.
+-- Creates trip, inserts trip_started event, and creates Admin + Student notifications
+-- "Bus <number> has left <terminal name>".
+create or replace function public.start_trip(p_direction text)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_dir text := lower(trim(coalesce(p_direction, 'outbound')));
+  v_bus public.buses%rowtype;
+  v_route public.routes%rowtype;
+  v_stop_count int;
+  v_terminal_name text;
+  v_first_stop public.route_stops%rowtype;
+  v_trip_id uuid;
+begin
+  if not public.is_driver() then
+    raise exception 'Permission denied: invalid or locked driver credentials.';
+  end if;
+
+  if v_dir not in ('outbound', 'inbound') then
+    raise exception 'Invalid trip direction: must be outbound or inbound.';
+  end if;
+
+  select * into v_bus
+  from public.buses
+  where assigned_driver_id = v_uid
+  for update;
+
+  if not found then
+    raise exception 'No bus is assigned to your driver account.';
+  end if;
+
+  if v_bus.status <> 'active' then
+    raise exception 'Bus % is currently marked % and cannot start a trip.', v_bus.bus_number, v_bus.status;
+  end if;
+
+  if exists (select 1 from public.trips where (bus_id = v_bus.id or driver_id = v_uid) and status = 'active') then
+    raise exception 'An active trip is already in progress for this bus or driver.';
+  end if;
+
+  select * into v_route from public.routes where bus_id = v_bus.id;
+  if not found then
+    raise exception 'No route is configured for Bus %.', v_bus.bus_number;
+  end if;
+
+  select count(*) into v_stop_count from public.route_stops where route_id = v_route.id;
+  if v_stop_count < 2 then
+    raise exception 'Route for Bus % must have at least 2 stops before starting a trip.', v_bus.bus_number;
+  end if;
+
+  -- Terminal is the first stop of the trip's direction
+  if v_dir = 'outbound' then
+    select * into v_first_stop
+    from public.route_stops
+    where route_id = v_route.id
+    order by seq asc
+    limit 1;
+  else
+    select * into v_first_stop
+    from public.route_stops
+    where route_id = v_route.id
+    order by seq desc
+    limit 1;
+  end if;
+
+  v_terminal_name := coalesce(v_first_stop.name, 'Campus Terminal');
+
+  insert into public.trips (org_id, bus_id, driver_id, route_id, direction, status, started_at)
+  values (v_bus.org_id, v_bus.id, v_uid, v_route.id, v_dir, 'active', now())
+  returning id into v_trip_id;
+
+  insert into public.trip_events (org_id, trip_id, type, stop_id, payload)
+  values (
+    v_bus.org_id, v_trip_id, 'trip_started', v_first_stop.id,
+    jsonb_build_object('bus_number', v_bus.bus_number, 'direction', v_dir, 'terminal', v_terminal_name)
+  );
+
+  -- Seed initial bus_positions at the terminal stop so maps immediately show the bus
+  insert into public.bus_positions (
+    bus_id, org_id, trip_id, lat, lng, heading, speed_mps, accuracy_m, captured_at, updated_at
+  ) values (
+    v_bus.id, v_bus.org_id, v_trip_id, v_first_stop.lat, v_first_stop.lng, 0, 0, 10, now(), now()
+  )
+  on conflict (bus_id) do update set
+    trip_id = excluded.trip_id,
+    lat = excluded.lat,
+    lng = excluded.lng,
+    heading = 0,
+    speed_mps = 0,
+    accuracy_m = 10,
+    captured_at = now(),
+    updated_at = now();
+
+  -- Notify org admins + students assigned to this bus
+  insert into public.notifications (org_id, user_id, bus_id, kind, title, body, data)
+  values (
+    v_bus.org_id,
+    null,
+    v_bus.id,
+    'trip_started',
+    format('Bus %s left %s', v_bus.bus_number, v_terminal_name),
+    format('Bus %s (%s) has started its %s trip from %s.', v_bus.bus_number, v_bus.number_plate, v_dir, v_terminal_name),
+    jsonb_build_object('trip_id', v_trip_id, 'bus_id', v_bus.id, 'bus_number', v_bus.bus_number, 'direction', v_dir)
+  );
+
+  update public.drivers set last_login_at = now() where profile_id = v_uid;
+
+  return v_trip_id;
+end;
+$$;
+
+-- RPC 7: end_trip()
+create or replace function public.end_trip()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_trip public.trips%rowtype;
+  v_bus public.buses%rowtype;
+begin
+  if not public.is_driver() and not public.is_admin() then
+    raise exception 'Permission denied';
+  end if;
+
+  if public.is_driver() then
+    select * into v_trip
+    from public.trips
+    where driver_id = v_uid and status = 'active'
+    for update;
+  else
+    select * into v_trip
+    from public.trips
+    where org_id = public.current_org() and status = 'active'
+    order by started_at desc
+    limit 1
+    for update;
+  end if;
+
+  if not found then
+    raise exception 'No active trip found to end.';
+  end if;
+
+  select * into v_bus from public.buses where id = v_trip.bus_id;
+
+  update public.trips
+  set status = 'completed', ended_at = now(), updated_at = now()
+  where id = v_trip.id;
+
+  insert into public.trip_events (org_id, trip_id, type, payload)
+  values (v_trip.org_id, v_trip.id, 'trip_ended', jsonb_build_object('bus_number', v_bus.bus_number));
+
+  insert into public.notifications (org_id, user_id, bus_id, kind, title, body, data)
+  values (
+    v_trip.org_id,
+    null,
+    v_trip.bus_id,
+    'trip_ended',
+    format('Bus %s completed its trip', v_bus.bus_number),
+    format('Bus %s has finished its %s trip.', v_bus.bus_number, v_trip.direction),
+    jsonb_build_object('trip_id', v_trip.id, 'bus_id', v_trip.bus_id, 'bus_number', v_bus.bus_number)
+  );
+end;
+$$;
+
+-- RPC 8: update_bus_position(...)
+create or replace function public.update_bus_position(
+  p_lat double precision,
+  p_lng double precision,
+  p_heading real default 0,
+  p_speed real default 0,
+  p_accuracy real default 10,
+  p_captured_at timestamptz default now()
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_trip public.trips%rowtype;
+begin
+  if not public.is_driver() then
+    raise exception 'Permission denied: invalid or locked driver credentials.';
+  end if;
+
+  select * into v_trip
+  from public.trips
+  where driver_id = v_uid
+    and status = 'active'
+  limit 1;
+
+  if not found then
+    raise exception 'No active trip in progress for this driver.';
+  end if;
+
+  insert into public.bus_positions (
+    bus_id, org_id, trip_id, lat, lng, heading, speed_mps, accuracy_m, captured_at, updated_at
+  ) values (
+    v_trip.bus_id,
+    v_trip.org_id,
+    v_trip.id,
+    p_lat,
+    p_lng,
+    coalesce(p_heading, 0),
+    coalesce(p_speed, 0),
+    p_accuracy,
+    coalesce(p_captured_at, now()),
+    now()
+  )
+  on conflict (bus_id) do update set
+    trip_id = excluded.trip_id,
+    lat = excluded.lat,
+    lng = excluded.lng,
+    heading = excluded.heading,
+    speed_mps = excluded.speed_mps,
+    accuracy_m = excluded.accuracy_m,
+    captured_at = excluded.captured_at,
+    updated_at = now();
+end;
+$$;
+
+-- RPC 9: record_trip_event(p_type text, p_stop_id uuid default null, p_payload jsonb default '{}')
+create or replace function public.record_trip_event(
+  p_type text,
+  p_stop_id uuid default null,
+  p_payload jsonb default '{}'::jsonb
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_trip public.trips%rowtype;
+  v_bus public.buses%rowtype;
+  v_stop public.route_stops%rowtype;
+begin
+  if not public.is_driver() then
+    raise exception 'Permission denied: invalid or locked driver credentials.';
+  end if;
+
+  select * into v_trip from public.trips where driver_id = v_uid and status = 'active' limit 1;
+  if not found then
+    raise exception 'No active trip found.';
+  end if;
+
+  select * into v_bus from public.buses where id = v_trip.bus_id;
+  if p_stop_id is not null then
+    select * into v_stop from public.route_stops where id = p_stop_id;
+  end if;
+
+  insert into public.trip_events (org_id, trip_id, type, stop_id, payload)
+  values (v_trip.org_id, v_trip.id, p_type, p_stop_id, coalesce(p_payload, '{}'::jsonb));
+
+  if p_type = 'approaching' and v_stop.id is not null then
+    insert into public.notifications (org_id, user_id, bus_id, kind, title, body, data)
+    values (
+      v_trip.org_id,
+      null,
+      v_trip.bus_id,
+      'approaching',
+      format('Bus %s approaching %s', v_bus.bus_number, v_stop.name),
+      format('Bus %s is ~5 minutes away from %s.', v_bus.bus_number, v_stop.name),
+      jsonb_build_object('trip_id', v_trip.id, 'bus_id', v_trip.bus_id, 'stop_id', v_stop.id, 'stop_name', v_stop.name)
+    );
+  end if;
+end;
+$$;
+
+-- RPC 10: report_delay(p_reason text, p_minutes int)
+create or replace function public.report_delay(
+  p_reason text,
+  p_minutes int
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_trip public.trips%rowtype;
+  v_bus public.buses%rowtype;
+  v_clean_reason text := coalesce(nullif(trim(p_reason), ''), 'traffic');
+begin
+  if not public.is_driver() then
+    raise exception 'Permission denied: invalid or locked driver credentials.';
+  end if;
+
+  if p_minutes < 1 or p_minutes > 360 then
+    raise exception 'Delay minutes must be between 1 and 360.';
+  end if;
+
+  select * into v_trip from public.trips where driver_id = v_uid and status = 'active' for update;
+  if not found then
+    raise exception 'No active trip found.';
+  end if;
+
+  select * into v_bus from public.buses where id = v_trip.bus_id;
+
+  update public.trips
+  set delay_minutes = p_minutes, delay_reason = v_clean_reason, updated_at = now()
+  where id = v_trip.id;
+
+  insert into public.trip_events (org_id, trip_id, type, payload)
+  values (
+    v_trip.org_id,
+    v_trip.id,
+    'delay_reported',
+    jsonb_build_object('reason', v_clean_reason, 'minutes', p_minutes, 'bus_number', v_bus.bus_number)
+  );
+
+  insert into public.notifications (org_id, user_id, bus_id, kind, title, body, data)
+  values (
+    v_trip.org_id,
+    null,
+    v_trip.bus_id,
+    'delay_reported',
+    format('Bus %s delayed (+%s min)', v_bus.bus_number, p_minutes),
+    format('Driver reported a %s-minute delay due to %s.', p_minutes, v_clean_reason),
+    jsonb_build_object('trip_id', v_trip.id, 'bus_id', v_trip.bus_id, 'minutes', p_minutes, 'reason', v_clean_reason)
+  );
+end;
+$$;
+
+-- RPC 11: mark_notification_read(p_notification_id uuid)
+create or replace function public.mark_notification_read(p_notification_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  update public.notifications
+  set read_at = now()
+  where id = p_notification_id
+    and org_id = public.current_org()
+    and read_at is null;
+end;
+$$;
+
+-- RPC 12: mark_thread_read(p_thread_id uuid)
+create or replace function public.mark_thread_read(p_thread_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_is_admin boolean;
+  v_thread_user uuid;
+  v_thread_org uuid;
+begin
+  select user_id, org_id into v_thread_user, v_thread_org
+  from public.support_threads
+  where id = p_thread_id;
+
+  if not found then
+    return;
+  end if;
+
+  v_is_admin := public.is_org_admin(v_thread_org);
+  if not v_is_admin and v_thread_user <> auth.uid() then
+    raise exception 'Permission denied';
+  end if;
+
+  update public.support_messages
+  set read_at = now()
+  where thread_id = p_thread_id
+    and read_at is null
+    and sender_role = case when v_is_admin then 'student' else 'admin' end;
+end;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 11. Row-Level Security (RLS ON Everywhere + Strict Org & Role Scoping)
+-- ----------------------------------------------------------------------------
+alter table public.organizations enable row level security;
 alter table public.security_settings enable row level security;
 alter table public.admin_access_requests enable row level security;
 alter table public.admin_provisioning_log enable row level security;
+alter table public.join_code_attempts enable row level security;
 alter table public.profiles enable row level security;
-alter table public.sections enable row level security;
-alter table public.locations enable row level security;
+alter table public.students enable row level security;
+alter table public.drivers enable row level security;
+alter table public.buses enable row level security;
+alter table public.bus_driver_history enable row level security;
 alter table public.routes enable row level security;
+alter table public.route_stops enable row level security;
+alter table public.schedules enable row level security;
+alter table public.trips enable row level security;
+alter table public.trip_events enable row level security;
+alter table public.bus_positions enable row level security;
+alter table public.notifications enable row level security;
+alter table public.device_tokens enable row level security;
 alter table public.support_threads enable row level security;
 alter table public.support_messages enable row level security;
 alter table public.kb_chunks enable row level security;
 alter table public.navigator_logs enable row level security;
 
--- Lock down service-only tables & RPCs
+-- Lock down service-only tables & RPC grants
 revoke all on public.security_settings from anon, authenticated, public;
 revoke all on public.admin_access_requests from anon, authenticated, public;
 revoke all on public.admin_provisioning_log from anon, authenticated, public;
-revoke execute on function public.complete_password_change() from anon, public;
-grant execute on function public.complete_password_change() to authenticated;
-revoke execute on function public.mark_thread_read(uuid) from anon, public;
-grant execute on function public.mark_thread_read(uuid) to authenticated;
+revoke all on public.join_code_attempts from anon, authenticated, public;
 
--- Profiles column-level lockdown (no client INSERT; only full_name, avatar_url, university_id updatable)
-drop policy if exists "profiles_insert_own" on public.profiles;
 revoke insert, update, delete on public.profiles from anon, authenticated;
 grant select on public.profiles to authenticated;
-grant update (full_name, avatar_url, university_id) on public.profiles to authenticated;
+grant update (full_name, avatar_url) on public.profiles to authenticated;
 
--- Universities: anyone can view available universities; only university admin can update their own
-drop policy if exists "universities_select_all" on public.universities;
-create policy "universities_select_all"
-  on public.universities for select
-  using (true);
-
-drop policy if exists "universities_update_own_admin" on public.universities;
-create policy "universities_update_own_admin"
-  on public.universities for update
+-- Organizations: authenticated users can view active organizations (for onboarding search);
+-- only org admin can update their own organization (e.g. join_code).
+drop policy if exists "organizations_select_active" on public.organizations;
+create policy "organizations_select_active"
+  on public.organizations for select
   to authenticated
-  using (public.is_university_admin(id))
-  with check (public.is_university_admin(id));
+  using (is_active = true);
 
--- Profiles: select own or admin of same university; update own (column grants + trigger enforce immutability)
-drop policy if exists "profiles_select_own_or_uni_admin" on public.profiles;
-create policy "profiles_select_own_or_uni_admin"
+drop policy if exists "organizations_update_own_admin" on public.organizations;
+create policy "organizations_update_own_admin"
+  on public.organizations for update
+  to authenticated
+  using (public.is_org_admin(id))
+  with check (public.is_org_admin(id));
+
+-- Profiles: select own or admin of same org; update own display columns only
+drop policy if exists "profiles_select_own_or_org_admin" on public.profiles;
+create policy "profiles_select_own_or_org_admin"
   on public.profiles for select
   to authenticated
-  using (id = auth.uid() or public.is_university_admin(university_id));
+  using (id = auth.uid() or public.is_org_admin(org_id));
 
 drop policy if exists "profiles_update_own" on public.profiles;
 create policy "profiles_update_own"
@@ -686,159 +1584,266 @@ create policy "profiles_update_own"
   using (id = auth.uid())
   with check (id = auth.uid());
 
--- Sections: authenticated users can read sections for their selected university;
--- ONLY an active admin of that specific university can INSERT / UPDATE / DELETE!
-drop policy if exists "sections_select_authenticated" on public.sections;
-create policy "sections_select_authenticated"
-  on public.sections for select
+-- Students: student sees own row; org admin has full CRUD on own org's students;
+-- drivers CANNOT read student rows or student phone numbers!
+drop policy if exists "students_select_own_or_admin" on public.students;
+create policy "students_select_own_or_admin"
+  on public.students for select
   to authenticated
-  using (university_id = public.current_user_university_id());
+  using (profile_id = auth.uid() or public.is_org_admin(org_id));
 
-drop policy if exists "sections_insert_uni_admin" on public.sections;
-create policy "sections_insert_uni_admin"
-  on public.sections for insert
+drop policy if exists "students_admin_write" on public.students;
+create policy "students_admin_write"
+  on public.students for all
   to authenticated
-  with check (public.is_university_admin(university_id));
+  using (public.is_org_admin(org_id))
+  with check (public.is_org_admin(org_id));
 
-drop policy if exists "sections_update_uni_admin" on public.sections;
-create policy "sections_update_uni_admin"
-  on public.sections for update
+-- Drivers: driver sees own row; org admin has full CRUD on own org's drivers
+drop policy if exists "drivers_select_own_or_admin" on public.drivers;
+create policy "drivers_select_own_or_admin"
+  on public.drivers for select
   to authenticated
-  using (public.is_university_admin(university_id))
-  with check (public.is_university_admin(university_id));
+  using (
+    (profile_id = auth.uid() and public.is_driver())
+    or public.is_org_admin(org_id)
+  );
 
-drop policy if exists "sections_delete_uni_admin" on public.sections;
-create policy "sections_delete_uni_admin"
-  on public.sections for delete
+drop policy if exists "drivers_admin_write" on public.drivers;
+create policy "drivers_admin_write"
+  on public.drivers for all
   to authenticated
-  using (public.is_university_admin(university_id));
+  using (public.is_org_admin(org_id))
+  with check (public.is_org_admin(org_id));
 
-drop policy if exists "sections_admin_mfa_restrictive" on public.sections;
-create policy "sections_admin_mfa_restrictive"
-  on public.sections
-  as restrictive
-  for all
+-- Buses:
+--   * Org admin: full CRUD on own org's buses
+--   * Driver: read own assigned bus
+--   * Student: read active buses in own org during onboarding (when bus_id is null) OR read own assigned bus
+drop policy if exists "buses_select_scoped" on public.buses;
+create policy "buses_select_scoped"
+  on public.buses for select
   to authenticated
-  using (true)
-  with check (public.passes_admin_mfa());
+  using (
+    public.is_org_admin(org_id)
+    or (public.is_driver() and assigned_driver_id = auth.uid())
+    or (
+      public.is_student()
+      and org_id = public.current_org()
+      and (
+        id = public.current_student_bus_id()
+        or public.current_student_bus_id() is null
+      )
+    )
+  );
 
--- Locations: authenticated users can read locations for their university;
--- ONLY an active admin of that specific university can INSERT / UPDATE / DELETE!
-drop policy if exists "locations_select_authenticated" on public.locations;
-create policy "locations_select_authenticated"
-  on public.locations for select
+drop policy if exists "buses_admin_write" on public.buses;
+create policy "buses_admin_write"
+  on public.buses for all
   to authenticated
-  using (university_id = public.current_user_university_id());
+  using (public.is_org_admin(org_id))
+  with check (public.is_org_admin(org_id));
 
-drop policy if exists "locations_insert_uni_admin" on public.locations;
-create policy "locations_insert_uni_admin"
-  on public.locations for insert
+-- Bus driver history: org admin only
+drop policy if exists "bus_driver_history_admin" on public.bus_driver_history;
+create policy "bus_driver_history_admin"
+  on public.bus_driver_history for select
   to authenticated
-  with check (public.is_university_admin(university_id));
+  using (public.is_org_admin(org_id));
 
-drop policy if exists "locations_update_uni_admin" on public.locations;
-create policy "locations_update_uni_admin"
-  on public.locations for update
-  to authenticated
-  using (public.is_university_admin(university_id))
-  with check (public.is_university_admin(university_id));
-
-drop policy if exists "locations_delete_uni_admin" on public.locations;
-create policy "locations_delete_uni_admin"
-  on public.locations for delete
-  to authenticated
-  using (public.is_university_admin(university_id));
-
-drop policy if exists "locations_admin_mfa_restrictive" on public.locations;
-create policy "locations_admin_mfa_restrictive"
-  on public.locations
-  as restrictive
-  for all
-  to authenticated
-  using (true)
-  with check (public.passes_admin_mfa());
-
--- Routes: authenticated users can read routes for their university;
--- ONLY an active admin of that specific university can INSERT / UPDATE / DELETE!
-drop policy if exists "routes_select_authenticated" on public.routes;
-create policy "routes_select_authenticated"
+-- Routes: org admin full CRUD; driver reads assigned bus route; student reads own bus route (or org routes during onboarding)
+drop policy if exists "routes_select_scoped" on public.routes;
+create policy "routes_select_scoped"
   on public.routes for select
   to authenticated
-  using (university_id = public.current_user_university_id());
+  using (
+    public.is_org_admin(org_id)
+    or (public.is_driver() and bus_id = public.current_driver_bus_id())
+    or (
+      public.is_student()
+      and org_id = public.current_org()
+      and (
+        bus_id = public.current_student_bus_id()
+        or public.current_student_bus_id() is null
+      )
+    )
+  );
 
-drop policy if exists "routes_insert_uni_admin" on public.routes;
-create policy "routes_insert_uni_admin"
-  on public.routes for insert
+drop policy if exists "routes_admin_write" on public.routes;
+create policy "routes_admin_write"
+  on public.routes for all
   to authenticated
-  with check (public.is_university_admin(university_id));
+  using (public.is_org_admin(org_id))
+  with check (public.is_org_admin(org_id));
 
-drop policy if exists "routes_update_uni_admin" on public.routes;
-create policy "routes_update_uni_admin"
-  on public.routes for update
+-- Route Stops: org admin full CRUD; driver reads assigned bus stops; student reads own bus stops
+drop policy if exists "route_stops_select_scoped" on public.route_stops;
+create policy "route_stops_select_scoped"
+  on public.route_stops for select
   to authenticated
-  using (public.is_university_admin(university_id))
-  with check (public.is_university_admin(university_id));
+  using (
+    public.is_org_admin(org_id)
+    or exists (
+      select 1 from public.routes r
+      where r.id = route_stops.route_id
+        and (
+          (public.is_driver() and r.bus_id = public.current_driver_bus_id())
+          or (
+            public.is_student()
+            and r.org_id = public.current_org()
+            and (
+              r.bus_id = public.current_student_bus_id()
+              or public.current_student_bus_id() is null
+            )
+          )
+        )
+    )
+  );
 
-drop policy if exists "routes_delete_uni_admin" on public.routes;
-create policy "routes_delete_uni_admin"
-  on public.routes for delete
+drop policy if exists "route_stops_admin_write" on public.route_stops;
+create policy "route_stops_admin_write"
+  on public.route_stops for all
   to authenticated
-  using (public.is_university_admin(university_id));
+  using (public.is_org_admin(org_id))
+  with check (public.is_org_admin(org_id));
 
-drop policy if exists "routes_admin_mfa_restrictive" on public.routes;
-create policy "routes_admin_mfa_restrictive"
-  on public.routes
-  as restrictive
-  for all
+-- Schedules: org admin full CRUD; driver reads assigned bus schedule; student reads own bus schedule
+drop policy if exists "schedules_select_scoped" on public.schedules;
+create policy "schedules_select_scoped"
+  on public.schedules for select
   to authenticated
-  using (true)
-  with check (public.passes_admin_mfa());
+  using (
+    public.is_org_admin(org_id)
+    or (public.is_driver() and bus_id = public.current_driver_bus_id())
+    or (public.is_student() and bus_id = public.current_student_bus_id())
+  );
 
--- Support Threads: user sees/creates own within their university;
--- admin sees/updates ONLY threads belonging to their own university!
+drop policy if exists "schedules_admin_write" on public.schedules;
+create policy "schedules_admin_write"
+  on public.schedules for all
+  to authenticated
+  using (public.is_org_admin(org_id))
+  with check (public.is_org_admin(org_id));
+
+-- Trips: org admin reads all org trips; driver reads own trips; student reads ONLY active trip on own bus
+drop policy if exists "trips_select_scoped" on public.trips;
+create policy "trips_select_scoped"
+  on public.trips for select
+  to authenticated
+  using (
+    public.is_org_admin(org_id)
+    or (public.is_driver() and driver_id = auth.uid())
+    or (
+      public.is_student()
+      and bus_id = public.current_student_bus_id()
+      and status = 'active'
+    )
+  );
+
+-- Trip Events: org admin reads all org events; driver reads own trip events; student reads events of active trip on own bus
+drop policy if exists "trip_events_select_scoped" on public.trip_events;
+create policy "trip_events_select_scoped"
+  on public.trip_events for select
+  to authenticated
+  using (
+    public.is_org_admin(org_id)
+    or exists (
+      select 1 from public.trips t
+      where t.id = trip_events.trip_id
+        and (
+          (public.is_driver() and t.driver_id = auth.uid())
+          or (
+            public.is_student()
+            and t.bus_id = public.current_student_bus_id()
+            and t.status = 'active'
+          )
+        )
+    )
+  );
+
+-- Bus Positions:
+--   * Org admin: reads all positions in own org
+--   * Driver: reads position of own assigned bus
+--   * Student: reads ONLY own bus position AND ONLY while a trip is currently active!
+drop policy if exists "bus_positions_select_scoped" on public.bus_positions;
+create policy "bus_positions_select_scoped"
+  on public.bus_positions for select
+  to authenticated
+  using (
+    public.is_org_admin(org_id)
+    or (public.is_driver() and bus_id = public.current_driver_bus_id())
+    or (
+      public.is_student()
+      and bus_id = public.current_student_bus_id()
+      and exists (
+        select 1 from public.trips t
+        where t.id = bus_positions.trip_id
+          and t.bus_id = bus_positions.bus_id
+          and t.status = 'active'
+      )
+    )
+  );
+
+-- Notifications:
+--   * Org admin: sees org-wide notifications (user_id is null) or targeted to them
+--   * Student: sees notifications for their assigned bus or targeted to them
+drop policy if exists "notifications_select_scoped" on public.notifications;
+create policy "notifications_select_scoped"
+  on public.notifications for select
+  to authenticated
+  using (
+    user_id = auth.uid()
+    or (public.is_org_admin(org_id) and user_id is null)
+    or (
+      public.is_student()
+      and org_id = public.current_org()
+      and bus_id = public.current_student_bus_id()
+    )
+  );
+
+drop policy if exists "notifications_admin_insert" on public.notifications;
+create policy "notifications_admin_insert"
+  on public.notifications for insert
+  to authenticated
+  with check (public.is_org_admin(org_id));
+
+-- Device tokens: user manages own tokens
+drop policy if exists "device_tokens_own" on public.device_tokens;
+create policy "device_tokens_own"
+  on public.device_tokens for all
+  to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+-- Support Threads & Messages: scoped by org_id
 drop policy if exists "support_threads_select" on public.support_threads;
 create policy "support_threads_select"
   on public.support_threads for select
   to authenticated
-  using (
-    user_id = auth.uid()
-    or public.is_university_admin(university_id)
-  );
+  using (user_id = auth.uid() or public.is_org_admin(org_id));
 
 drop policy if exists "support_threads_insert_own" on public.support_threads;
 create policy "support_threads_insert_own"
   on public.support_threads for insert
   to authenticated
-  with check (
-    user_id = auth.uid()
-    and university_id = public.current_user_university_id()
-  );
+  with check (user_id = auth.uid() and org_id = public.current_org());
 
 drop policy if exists "support_threads_update" on public.support_threads;
 create policy "support_threads_update"
   on public.support_threads for update
   to authenticated
-  using (
-    user_id = auth.uid()
-    or public.is_university_admin(university_id)
-  )
-  with check (
-    user_id = auth.uid()
-    or public.is_university_admin(university_id)
-  );
+  using (user_id = auth.uid() or public.is_org_admin(org_id))
+  with check (user_id = auth.uid() or public.is_org_admin(org_id));
 
--- Support Messages: visible to thread owner or admin of that thread's university;
--- insert only if sender_id = auth.uid(), sender_role matches real role, and user belongs to thread (or is that university's admin)
 drop policy if exists "support_messages_select" on public.support_messages;
 create policy "support_messages_select"
   on public.support_messages for select
   to authenticated
   using (
     exists (
-      select 1
-      from public.support_threads t
+      select 1 from public.support_threads t
       where t.id = support_messages.thread_id
-        and (t.user_id = auth.uid() or public.is_university_admin(t.university_id))
+        and (t.user_id = auth.uid() or public.is_org_admin(t.org_id))
     )
   );
 
@@ -848,55 +1853,81 @@ create policy "support_messages_insert"
   to authenticated
   with check (
     sender_id = auth.uid()
-    and sender_role = (case when public.is_admin() then 'admin' else 'user' end)
+    and sender_role = (
+      case
+        when public.is_admin() then 'admin'
+        when public.is_driver() then 'driver'
+        else 'student'
+      end
+    )
     and exists (
-      select 1
-      from public.support_threads t
+      select 1 from public.support_threads t
       where t.id = support_messages.thread_id
-        and (t.user_id = auth.uid() or public.is_university_admin(t.university_id))
+        and (t.user_id = auth.uid() or public.is_org_admin(t.org_id))
     )
   );
 
--- kb_chunks, admin_access_requests, admin_provisioning_log, security_settings:
--- RLS ON with NO client policies (service_role only)
-
 -- ----------------------------------------------------------------------------
--- 8. Realtime Publication
+-- 12. Realtime Private Channel Authorization (`realtime.messages`) & Publication
 -- ----------------------------------------------------------------------------
 do $$
 begin
-  if not exists (
-    select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'sections'
+  if exists (
+    select 1 from information_schema.tables
+    where table_schema = 'realtime' and table_name = 'messages'
   ) then
-    alter publication supabase_realtime add table public.sections;
+    execute 'alter table realtime.messages enable row level security';
+    execute 'drop policy if exists "unibus_private_broadcast_read" on realtime.messages';
+    execute $pol$
+      create policy "unibus_private_broadcast_read"
+        on realtime.messages for select
+        to authenticated
+        using (
+          realtime.messages.extension = 'broadcast'
+          and (
+            -- Topic bus:<bus_id> -> allowed for org admin, assigned driver, or assigned student
+            (
+              realtime.topic() like 'bus:%'
+              and exists (
+                select 1 from public.buses b
+                where ('bus:' || b.id::text) = realtime.topic()
+                  and (
+                    public.is_org_admin(b.org_id)
+                    or (public.is_driver() and b.assigned_driver_id = auth.uid())
+                    or (public.is_student() and b.id = public.current_student_bus_id())
+                  )
+              )
+            )
+            -- Topic org:<org_id>:fleet -> allowed for org admin only
+            or (
+              realtime.topic() like 'org:%:fleet'
+              and exists (
+                select 1 from public.organizations o
+                where ('org:' || o.id::text || ':fleet') = realtime.topic()
+                  and public.is_org_admin(o.id)
+              )
+            )
+          )
+        )
+    $pol$;
   end if;
+exception when others then
+  null;
+end $$;
 
-  if not exists (
-    select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'locations'
-  ) then
-    alter publication supabase_realtime add table public.locations;
-  end if;
-
-  if not exists (
-    select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'routes'
-  ) then
-    alter publication supabase_realtime add table public.routes;
-  end if;
-
-  if not exists (
-    select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'support_threads'
-  ) then
-    alter publication supabase_realtime add table public.support_threads;
-  end if;
-
-  if not exists (
-    select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'support_messages'
-  ) then
-    alter publication supabase_realtime add table public.support_messages;
-  end if;
+do $$
+declare
+  v_tbl text;
+begin
+  foreach v_tbl in array array['bus_positions', 'trips', 'trip_events', 'notifications', 'support_threads', 'support_messages']
+  loop
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = v_tbl
+    ) then
+      execute format('alter publication supabase_realtime add table public.%I', v_tbl);
+    end if;
+  end loop;
+exception when others then
+  null;
 end $$;
