@@ -5,7 +5,10 @@ export 'config.dart'
         kAppSlug,
         kDefaultCountryCode,
         kAllowedCountryCodes,
-        kOffRouteThresholdMeters;
+        kOffRouteThresholdMeters,
+        kSupportWhatsApp,
+        kOsmTileUrl,
+        kUserAgentPackageName;
 
 /// UniBus Tracking, ETA, Catch-Up & Auth Constants
 const String kDriverSyntheticDomain = 'drivers.$kAppSlug.invalid';

@@ -8,23 +8,32 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/eta/eta_engine.dart';
 import '../../state/controllers.dart';
 import '../theme/campus_theme.dart';
+import 'unibus_map_screens.dart';
 
 /// Admin Live Fleet Map + Buses, Drivers, Routes/Stops, Schedules & Students
 /// Management Card embedded at the top of the Admin Dashboard.
 ///
 /// Features:
-/// - Live Fleet Map showing ALL active buses of the admin's university, labeled
-///   with bus number (`12`, `7B`, `3A`), status color, and heading.
-/// - Filter chips (`All`, `On trip`, `Delayed`, `Not started`, `Signal lost`) +
-///   searchable bus picker + single-bus focus sheet.
-/// - Quick management actions:
-///   - `+ Add Bus` (alphanumeric `1..10` uppercase, number plate, capacity, assign driver)
-///   - `+ Create Driver Login` (shows one-time CSPRNG password dialog with Copy + WhatsApp share,
-///     reset password, disable/enable, and "Locked: credentials changed outside admin" badge)
-///   - `Manage Route Stops` (add stop with scheduled offset & dwell, reorder, terminal flag)
-///   - `Students & Join Code` (rotate university join code, override 7-day student bus cooldown)
+/// - **Simultaneous Multi-Bus Routes**: When "All" is selected, renders the route
+///   polylines and stop markers of ALL buses in the university simultaneously
+///   in distinct vivid colors.
+/// - **Tap-to-Open Full Screen Map**: Tapping anywhere on the map or the
+///   "Full Screen Map" button opens `FullScreenBusMapScreen`.
+/// - **Full Bus CRUD**: Add, Edit (number, plate, capacity, status, driver, notes),
+///   and Remove/Delete any bus.
+/// - **Full Driver CRUD**: Create, Edit (name, login ID, contact phone, license,
+///   assigned bus), Reset Password, Disable/Enable, and Remove/Delete any driver.
 class AdminLiveFleetDashboardCard extends StatelessWidget {
   const AdminLiveFleetDashboardCard({super.key});
+
+  static const List<Color> _routePalette = <Color>[
+    CampusColors.amethyst,
+    Color(0xFF0EA5E9),
+    Color(0xFF10B981),
+    Color(0xFFF59E0B),
+    Color(0xFFEC4899),
+    Color(0xFF6366F1),
+  ];
 
   static void showAddOrEditBusSheet(BuildContext context, {Bus? existing}) {
     showModalBottomSheet<void>(
@@ -37,25 +46,32 @@ class AdminLiveFleetDashboardCard extends StatelessWidget {
     );
   }
 
-  static void showCreateDriverSheet(BuildContext context) {
+  static void showCreateOrEditDriverSheet(
+    BuildContext context, {
+    DriverProfile? existing,
+  }) {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
       ),
-      builder: (ctx) => const _AdminCreateDriverSheet(),
+      builder: (ctx) => _AdminCreateDriverSheet(existing: existing),
     );
   }
 
-  static void showManageDriversAndRosterSheet(BuildContext context) {
+  static void showManageFleetDriversAndRosterSheet(
+    BuildContext context, {
+    int initialTab = 0,
+  }) {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
       ),
-      builder: (ctx) => const _AdminDriversAndStudentsSheet(),
+      builder: (ctx) =>
+          _AdminFleetBusesDriversAndStudentsSheet(initialTab: initialTab),
     );
   }
 
@@ -83,7 +99,7 @@ class AdminLiveFleetDashboardCard extends StatelessWidget {
               SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Driver Credentials (Shown Once)',
+                  'Driver Credentials (Ready to Sign In)',
                   style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
                 ),
               ),
@@ -94,7 +110,7 @@ class AdminLiveFleetDashboardCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               const Text(
-                'Save or share these credentials now. The password hash is snapshotted in the database so the driver cannot alter it outside admin control.',
+                'These credentials are now active immediately on the Driver sign-in tab. Copy or share them via WhatsApp:',
                 style: TextStyle(fontSize: 12.5, color: CampusColors.blueSlate),
               ),
               const SizedBox(height: 12),
@@ -162,9 +178,13 @@ class AdminLiveFleetDashboardCard extends StatelessWidget {
     final drivers = unibus.driversForOrg(orgId);
     final students = unibus.studentsForOrg(orgId);
 
+    // When focusedBusId is null ("All Buses"), render ALL filtered buses & routes simultaneously!
     final focusedBus = unibus.focusedBusId != null
         ? unibus.busById(unibus.focusedBusId)
-        : (filteredBuses.isNotEmpty ? filteredBuses.first : null);
+        : null;
+
+    final busesForRoutes =
+        focusedBus != null ? <Bus>[focusedBus] : filteredBuses;
 
     final centerLatLng = focusedBus != null
         ? LatLng(
@@ -178,6 +198,23 @@ class AdminLiveFleetDashboardCard extends StatelessWidget {
                 .longitude,
           )
         : (org?.center ?? const LatLng(33.7463, 72.7859));
+
+    final polylines = <Polyline>[];
+    for (int i = 0; i < busesForRoutes.length; i++) {
+      final b = busesForRoutes[i];
+      final r = unibus.routeForBus(b.id);
+      final snap = unibus.computeEtaSnapshotForBus(b.id);
+      final pts = r?.polylineForDirection(snap.direction) ?? const <LatLng>[];
+      if (pts.length >= 2) {
+        polylines.add(
+          Polyline(
+            points: pts,
+            strokeWidth: focusedBus != null ? 5.5 : 4.2,
+            color: _routePalette[i % _routePalette.length],
+          ),
+        );
+      }
+    }
 
     return Container(
       key: const Key('admin_live_fleet_card'),
@@ -274,7 +311,7 @@ class AdminLiveFleetDashboardCard extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 10),
-                // Fleet Status Filter Chips (All, On trip, Delayed, Not started, Signal lost)
+                // Fleet Status Filter Chips
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
@@ -315,106 +352,128 @@ class AdminLiveFleetDashboardCard extends StatelessWidget {
             ),
           ),
 
-          // Live Fleet Map with all buses labeled by busNumber
+          // Live Fleet Map with ALL bus routes simultaneously + tap to open Full Screen
           SizedBox(
-            height: 220,
+            height: 235,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(18),
-              child: FlutterMap(
-                options: MapOptions(
-                  initialCenter: centerLatLng,
-                  initialZoom: 11.4,
-                ),
+              child: Stack(
                 children: <Widget>[
-                  TileLayer(
-                    urlTemplate:
-                        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                    userAgentPackageName: 'io.supabase.unibus',
-                  ),
-                  if (focusedBus != null)
-                    Builder(
-                      builder: (_) {
-                        final r = unibus.routeForBus(focusedBus.id);
-                        final snap =
-                            unibus.computeEtaSnapshotForBus(focusedBus.id);
-                        final poly =
-                            r?.polylineForDirection(snap.direction) ??
-                                const <LatLng>[];
-                        if (poly.length < 2) return const SizedBox.shrink();
-                        return PolylineLayer(
-                          polylines: <Polyline>[
-                            Polyline(
-                              points: poly,
-                              strokeWidth: 4.5,
-                              color: CampusColors.amethyst,
-                            ),
-                          ],
-                        );
-                      },
+                  FlutterMap(
+                    options: MapOptions(
+                      initialCenter: centerLatLng,
+                      initialZoom: focusedBus != null ? 12.2 : 11.1,
+                      onTap: (_, _) => FullScreenBusMapScreen.open(
+                        context,
+                        title:
+                            '${auth.currentUniversity.name} • Live Fleet Map',
+                        singleBusId: focusedBus?.id,
+                      ),
                     ),
-                  MarkerLayer(
-                    markers: filteredBuses.map((bus) {
-                      final snap = unibus.computeEtaSnapshotForBus(bus.id);
-                      final isFocused = focusedBus?.id == bus.id;
-                      final pt = LatLng(
-                        snap.snappedPoint.latitude,
-                        snap.snappedPoint.longitude,
-                      );
-                      final badgeBg = switch (snap.liveState) {
-                        BusLiveState.onTime => CampusColors.success,
-                        BusLiveState.delayed => CampusColors.warning,
-                        BusLiveState.signalLost => CampusColors.error,
-                        _ => CampusColors.spaceIndigo,
-                      };
+                    children: <Widget>[
+                      TileLayer(
+                        urlTemplate:
+                            'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                        userAgentPackageName: 'io.supabase.unibus',
+                      ),
+                      if (polylines.isNotEmpty)
+                        PolylineLayer(polylines: polylines),
+                      MarkerLayer(
+                        markers: List<Marker>.generate(filteredBuses.length, (i) {
+                          final bus = filteredBuses[i];
+                          final routeColor =
+                              _routePalette[i % _routePalette.length];
+                          final snap = unibus.computeEtaSnapshotForBus(bus.id);
+                          final isFocused = focusedBus?.id == bus.id;
+                          final pt = LatLng(
+                            snap.snappedPoint.latitude,
+                            snap.snappedPoint.longitude,
+                          );
+                          final badgeBg = switch (snap.liveState) {
+                            BusLiveState.onTime => routeColor,
+                            BusLiveState.delayed => CampusColors.warning,
+                            BusLiveState.signalLost => CampusColors.error,
+                            _ => routeColor,
+                          };
 
-                      return Marker(
-                        point: pt,
-                        width: 78,
-                        height: 62,
-                        child: GestureDetector(
-                          onTap: () => unibus.setFocusedBusId(bus.id),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: badgeBg,
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(
-                                    color: Colors.white,
-                                    width: isFocused ? 2.2 : 1.2,
-                                  ),
-                                ),
-                                child: Text(
-                                  'BUS ${bus.busNumber}',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w900,
-                                  ),
-                                ),
+                          return Marker(
+                            point: pt,
+                            width: 82,
+                            height: 62,
+                            child: GestureDetector(
+                              onTap: () => unibus.setFocusedBusId(
+                                isFocused ? null : bus.id,
                               ),
-                              const Icon(
-                                Icons.directions_bus_filled_rounded,
-                                color: CampusColors.spaceIndigo,
-                                size: 24,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: badgeBg,
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: Colors.white,
+                                        width: isFocused ? 2.4 : 1.4,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      'BUS ${bus.busNumber}',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w900,
+                                      ),
+                                    ),
+                                  ),
+                                  const Icon(
+                                    Icons.directions_bus_filled_rounded,
+                                    color: CampusColors.spaceIndigo,
+                                    size: 24,
+                                  ),
+                                ],
                               ),
-                            ],
-                          ),
+                            ),
+                          );
+                        }),
+                      ),
+                    ],
+                  ),
+                  Positioned(
+                    right: 10,
+                    bottom: 10,
+                    child: FilledButton.icon(
+                      key: const Key('admin_fullscreen_map_btn'),
+                      onPressed: () => FullScreenBusMapScreen.open(
+                        context,
+                        title:
+                            '${auth.currentUniversity.name} • Live Fleet Map',
+                        singleBusId: focusedBus?.id,
+                      ),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: CampusColors.spaceIndigo,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(125, 38),
+                      ),
+                      icon: const Icon(Icons.fullscreen_rounded, size: 18),
+                      label: const Text(
+                        'Full Screen Map',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
                         ),
-                      );
-                    }).toList(),
+                      ),
+                    ),
                   ),
                 ],
               ),
             ),
           ),
 
-          // Focused Bus Quick Status Bar + Bus Selector Pills
+          // All-Buses vs Single-Bus Route Selector Pills + Quick Edit/Delete
           Padding(
             padding: const EdgeInsets.all(14),
             child: Column(
@@ -423,25 +482,41 @@ class AdminLiveFleetDashboardCard extends StatelessWidget {
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
-                    children: filteredBuses.map((b) {
-                      final selected = focusedBus?.id == b.id;
-                      final snap = unibus.computeEtaSnapshotForBus(b.id);
-                      return Padding(
+                    children: <Widget>[
+                      Padding(
                         padding: const EdgeInsets.only(right: 8),
                         child: ChoiceChip(
-                          key: Key('fleet_focus_bus_${b.busNumber}'),
-                          selected: selected,
-                          onSelected: (_) => unibus.setFocusedBusId(b.id),
+                          key: const Key('fleet_focus_all_routes'),
+                          selected: focusedBus == null,
+                          onSelected: (_) => unibus.setFocusedBusId(null),
                           label: Text(
-                            'Bus ${b.busNumber} • ${snap.nextStop != null ? '${snap.nextStop!.stop.name} (${snap.nextStop!.etaLabel})' : 'Idle'}',
+                            'All Bus Routes (${filteredBuses.length})',
                           ),
                         ),
-                      );
-                    }).toList(),
+                      ),
+                      ...List<Widget>.generate(filteredBuses.length, (i) {
+                        final b = filteredBuses[i];
+                        final selected = focusedBus?.id == b.id;
+                        final snap = unibus.computeEtaSnapshotForBus(b.id);
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            key: Key('fleet_focus_bus_${b.busNumber}'),
+                            selected: selected,
+                            onSelected: (_) => unibus.setFocusedBusId(
+                              selected ? null : b.id,
+                            ),
+                            label: Text(
+                              'Bus ${b.busNumber} • ${snap.nextStop != null ? '${snap.nextStop!.stop.name} (${snap.nextStop!.etaLabel})' : 'Idle'}',
+                            ),
+                          ),
+                        );
+                      }),
+                    ],
                   ),
                 ),
                 const SizedBox(height: 10),
-                // Admin Fleet Quick Actions Row (+ Add Bus, + Create Driver Login, Roster & Credentials)
+                // Admin Fleet Quick Actions Row (+ Add Bus, + Driver Login, Edit/Remove Buses & Drivers)
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -454,17 +529,19 @@ class AdminLiveFleetDashboardCard extends StatelessWidget {
                     ),
                     FilledButton.tonalIcon(
                       key: const Key('admin_create_driver_btn'),
-                      onPressed: () => showCreateDriverSheet(context),
+                      onPressed: () => showCreateOrEditDriverSheet(context),
                       icon: const Icon(Icons.badge_rounded, size: 17),
                       label: const Text('+ Driver Login'),
                     ),
                     OutlinedButton.icon(
                       key: const Key('admin_drivers_roster_btn'),
-                      onPressed: () =>
-                          showManageDriversAndRosterSheet(context),
-                      icon: const Icon(Icons.people_alt_outlined, size: 17),
+                      onPressed: () => showManageFleetDriversAndRosterSheet(
+                        context,
+                        initialTab: 0,
+                      ),
+                      icon: const Icon(Icons.edit_note_rounded, size: 18),
                       label: Text(
-                        'Drivers (${drivers.length}) & Students (${students.length})',
+                        'Manage Buses (${allBuses.length}), Drivers (${drivers.length}) & Students (${students.length})',
                       ),
                     ),
                   ],
@@ -506,6 +583,7 @@ class _AdminBusFormSheetState extends State<_AdminBusFormSheet> {
   final _plateCtrl = TextEditingController();
   final _capCtrl = TextEditingController(text: '50');
   final _notesCtrl = TextEditingController();
+  String _status = 'active';
   String? _driverId;
   String? _error;
 
@@ -518,6 +596,7 @@ class _AdminBusFormSheetState extends State<_AdminBusFormSheet> {
       _plateCtrl.text = e.numberPlate;
       _capCtrl.text = e.capacity.toString();
       _notesCtrl.text = e.notes ?? '';
+      _status = e.status;
       _driverId = e.assignedDriverId;
     }
   }
@@ -551,12 +630,31 @@ class _AdminBusFormSheetState extends State<_AdminBusFormSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Text(
-                widget.existing == null ? 'Add University Bus' : 'Edit Bus',
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[
+                  Text(
+                    widget.existing == null
+                        ? 'Add University Bus'
+                        : 'Edit Bus ${widget.existing!.busNumber}',
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  if (widget.existing != null)
+                    IconButton(
+                      tooltip: 'Remove Bus',
+                      onPressed: () async {
+                        await unibus.deleteBus(widget.existing!.id);
+                        if (context.mounted) Navigator.of(context).pop();
+                      },
+                      icon: const Icon(
+                        Icons.delete_outline_rounded,
+                        color: CampusColors.error,
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(height: 12),
               TextField(
@@ -577,16 +675,50 @@ class _AdminBusFormSheetState extends State<_AdminBusFormSheet> {
                 ),
               ),
               const SizedBox(height: 10),
-              TextField(
-                controller: _capCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'Seating Capacity',
-                ),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: _capCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Seating Capacity',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _status,
+                      decoration: const InputDecoration(
+                        labelText: 'Status',
+                      ),
+                      items: const <DropdownMenuItem<String>>[
+                        DropdownMenuItem(
+                          value: 'active',
+                          child: Text('Active'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'maintenance',
+                          child: Text('Maintenance'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'inactive',
+                          child: Text('Inactive'),
+                        ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => _status = v);
+                      },
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 10),
               DropdownButtonFormField<String?>(
-                initialValue: _driverId,
+                initialValue: drivers.any((d) => d.profileId == _driverId)
+                    ? _driverId
+                    : null,
                 decoration: const InputDecoration(
                   labelText: 'Assign Driver (optional)',
                 ),
@@ -603,6 +735,15 @@ class _AdminBusFormSheetState extends State<_AdminBusFormSheet> {
                   ),
                 ],
                 onChanged: (v) => setState(() => _driverId = v),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _notesCtrl,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'Route / Corridor Summary Notes',
+                  hintText: 'e.g. Rawalpindi Saddar -> Tarnol -> Taxila -> Campus',
+                ),
               ),
               if (_error != null) ...<Widget>[
                 const SizedBox(height: 10),
@@ -626,6 +767,7 @@ class _AdminBusFormSheetState extends State<_AdminBusFormSheet> {
                       busNumber: _numCtrl.text,
                       numberPlate: _plateCtrl.text,
                       capacity: int.tryParse(_capCtrl.text) ?? 50,
+                      status: _status,
                       assignedDriverId: _driverId,
                       notes: _notesCtrl.text,
                     );
@@ -639,7 +781,9 @@ class _AdminBusFormSheetState extends State<_AdminBusFormSheet> {
                     );
                   }
                 },
-                child: const Text('Save Bus'),
+                child: Text(
+                  widget.existing == null ? 'Save Bus' : 'Save Bus Changes',
+                ),
               ),
             ],
           ),
@@ -650,7 +794,9 @@ class _AdminBusFormSheetState extends State<_AdminBusFormSheet> {
 }
 
 class _AdminCreateDriverSheet extends StatefulWidget {
-  const _AdminCreateDriverSheet();
+  const _AdminCreateDriverSheet({this.existing});
+
+  final DriverProfile? existing;
 
   @override
   State<_AdminCreateDriverSheet> createState() =>
@@ -665,6 +811,19 @@ class _AdminCreateDriverSheetState extends State<_AdminCreateDriverSheet> {
   final _customPwdCtrl = TextEditingController();
   String? _assignBusId;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.existing;
+    if (e != null) {
+      _nameCtrl.text = e.fullName;
+      _loginIdCtrl.text = e.loginId;
+      _phoneCtrl.text = e.contactPhone;
+      _licenseCtrl.text = e.licenseNo ?? '';
+      _assignBusId = e.assignedBusId;
+    }
+  }
 
   @override
   void dispose() {
@@ -682,6 +841,7 @@ class _AdminCreateDriverSheetState extends State<_AdminCreateDriverSheet> {
     final unibus = context.watch<UniBusController>();
     final orgId = auth.currentUniversityId;
     final buses = unibus.busesForOrg(orgId);
+    final isEdit = widget.existing != null;
 
     return SafeArea(
       child: Padding(
@@ -696,13 +856,37 @@ class _AdminCreateDriverSheetState extends State<_AdminCreateDriverSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              const Text(
-                'Create Driver Login (Admin-Controlled)',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      isEdit
+                          ? 'Edit Driver (${widget.existing!.loginId})'
+                          : 'Create Driver Login (Admin-Controlled)',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  if (isEdit)
+                    IconButton(
+                      tooltip: 'Remove Driver',
+                      onPressed: () async {
+                        await unibus.deleteDriver(widget.existing!.profileId);
+                        if (context.mounted) Navigator.of(context).pop();
+                      },
+                      icon: const Icon(
+                        Icons.delete_outline_rounded,
+                        color: CampusColors.error,
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(height: 6),
               const Text(
-                'Creates a synthetic driver auth identity (<login_id>@drivers.unibus.invalid) and snapshots the password hash in the database.',
+                'Creates or updates a driver login ID and password that works immediately on the Driver sign-in tab.',
                 style: TextStyle(fontSize: 12, color: CampusColors.blueSlate),
               ),
               const SizedBox(height: 12),
@@ -732,6 +916,13 @@ class _AdminCreateDriverSheetState extends State<_AdminCreateDriverSheet> {
               ),
               const SizedBox(height: 10),
               TextField(
+                controller: _licenseCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'HTV / LTV License No (optional)',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
                 controller: _customPwdCtrl,
                 decoration: const InputDecoration(
                   labelText: 'Custom Password (leave blank to auto-generate)',
@@ -739,7 +930,9 @@ class _AdminCreateDriverSheetState extends State<_AdminCreateDriverSheet> {
               ),
               const SizedBox(height: 10),
               DropdownButtonFormField<String?>(
-                initialValue: _assignBusId,
+                initialValue: buses.any((b) => b.id == _assignBusId)
+                    ? _assignBusId
+                    : null,
                 decoration: const InputDecoration(
                   labelText: 'Assign to Bus (optional)',
                 ),
@@ -774,6 +967,7 @@ class _AdminCreateDriverSheetState extends State<_AdminCreateDriverSheet> {
                 onPressed: () async {
                   try {
                     final res = await unibus.adminCreateOrUpdateDriver(
+                      existingProfileId: widget.existing?.profileId,
                       orgId: orgId,
                       fullName: _nameCtrl.text,
                       loginId: _loginIdCtrl.text,
@@ -800,7 +994,11 @@ class _AdminCreateDriverSheetState extends State<_AdminCreateDriverSheet> {
                     );
                   }
                 },
-                child: const Text('Create Driver & Generate Credentials'),
+                child: Text(
+                  isEdit
+                      ? 'Save Driver & Update Credentials'
+                      : 'Create Driver & Generate Credentials',
+                ),
               ),
             ],
           ),
@@ -810,34 +1008,99 @@ class _AdminCreateDriverSheetState extends State<_AdminCreateDriverSheet> {
   }
 }
 
-class _AdminDriversAndStudentsSheet extends StatelessWidget {
-  const _AdminDriversAndStudentsSheet();
+class _AdminFleetBusesDriversAndStudentsSheet extends StatelessWidget {
+  const _AdminFleetBusesDriversAndStudentsSheet({this.initialTab = 0});
+
+  final int initialTab;
 
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthController>();
     final unibus = context.watch<UniBusController>();
     final orgId = auth.currentUniversityId;
+    final buses = unibus.busesForOrg(orgId);
     final drivers = unibus.driversForOrg(orgId);
     final students = unibus.studentsForOrg(orgId);
-    final buses = unibus.busesForOrg(orgId);
 
     return DefaultTabController(
-      length: 2,
+      length: 3,
+      initialIndex: initialTab.clamp(0, 2),
       child: SafeArea(
         child: SizedBox(
-          height: MediaQuery.sizeOf(context).height * 0.72,
+          height: MediaQuery.sizeOf(context).height * 0.78,
           child: Column(
             children: <Widget>[
               const TabBar(
                 tabs: <Widget>[
-                  Tab(text: 'Drivers & Credentials'),
-                  Tab(text: 'Student Roster'),
+                  Tab(text: 'Buses'),
+                  Tab(text: 'Drivers'),
+                  Tab(text: 'Students'),
                 ],
               ),
               Expanded(
                 child: TabBarView(
                   children: <Widget>[
+                    // Tab 0: Full Bus CRUD (Edit & Delete)
+                    ListView.builder(
+                      padding: const EdgeInsets.all(16),
+                      itemCount: buses.length,
+                      itemBuilder: (ctx, i) {
+                        final bus = buses[i];
+                        return Card(
+                          margin: const EdgeInsets.only(bottom: 10),
+                          child: ListTile(
+                            leading: CircleAvatar(
+                              backgroundColor: CampusColors.spaceIndigo,
+                              child: Text(
+                                bus.busNumber,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                            title: Text(
+                              'Bus ${bus.busNumber} • ${bus.numberPlate}',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            subtitle: Text(
+                              'Capacity: ${bus.capacity} • Status: ${bus.status.toUpperCase()}\nDriver: ${bus.assignedDriverName ?? 'Unassigned'}',
+                            ),
+                            isThreeLine: true,
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                IconButton(
+                                  tooltip: 'Edit Bus',
+                                  onPressed: () {
+                                    Navigator.of(ctx).pop();
+                                    AdminLiveFleetDashboardCard
+                                        .showAddOrEditBusSheet(
+                                      context,
+                                      existing: bus,
+                                    );
+                                  },
+                                  icon: const Icon(Icons.edit_rounded),
+                                ),
+                                IconButton(
+                                  tooltip: 'Remove Bus',
+                                  onPressed: () => unibus.deleteBus(bus.id),
+                                  icon: const Icon(
+                                    Icons.delete_outline_rounded,
+                                    color: CampusColors.error,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+
+                    // Tab 1: Full Driver CRUD (Edit, Reset Password, Delete)
                     ListView.builder(
                       padding: const EdgeInsets.all(16),
                       itemCount: drivers.length,
@@ -856,28 +1119,58 @@ class _AdminDriversAndStudentsSheet extends StatelessWidget {
                               'Phone: ${drv.contactPhone} • Bus: ${drv.assignedBusNumber ?? 'Unassigned'}'
                               '${drv.credentialsLocked ? '\nLOCKED: credentials changed outside admin' : ''}',
                             ),
-                            trailing: TextButton(
-                              key: Key('reset_driver_pwd_${drv.loginId}'),
-                              onPressed: () async {
-                                final newPwd =
-                                    await unibus.adminResetDriverPassword(
-                                  driverProfileId: drv.profileId,
-                                );
-                                if (!context.mounted) return;
-                                AdminLiveFleetDashboardCard
-                                    .showOneTimeDriverCredentialsDialog(
-                                  context,
-                                  driver: drv,
-                                  password: newPwd,
-                                  universityName: auth.currentUniversity.name,
-                                );
-                              },
-                              child: const Text('Reset Pwd'),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                IconButton(
+                                  tooltip: 'Edit Driver',
+                                  onPressed: () {
+                                    Navigator.of(ctx).pop();
+                                    AdminLiveFleetDashboardCard
+                                        .showCreateOrEditDriverSheet(
+                                      context,
+                                      existing: drv,
+                                    );
+                                  },
+                                  icon: const Icon(Icons.edit_rounded, size: 20),
+                                ),
+                                TextButton(
+                                  key: Key('reset_driver_pwd_${drv.loginId}'),
+                                  onPressed: () async {
+                                    final newPwd =
+                                        await unibus.adminResetDriverPassword(
+                                      driverProfileId: drv.profileId,
+                                    );
+                                    if (!context.mounted) return;
+                                    AdminLiveFleetDashboardCard
+                                        .showOneTimeDriverCredentialsDialog(
+                                      context,
+                                      driver: drv,
+                                      password: newPwd,
+                                      universityName:
+                                          auth.currentUniversity.name,
+                                    );
+                                  },
+                                  child: const Text('Reset Pwd'),
+                                ),
+                                IconButton(
+                                  tooltip: 'Remove Driver',
+                                  onPressed: () =>
+                                      unibus.deleteDriver(drv.profileId),
+                                  icon: const Icon(
+                                    Icons.delete_outline_rounded,
+                                    color: CampusColors.error,
+                                    size: 20,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         );
                       },
                     ),
+
+                    // Tab 2: Student Roster
                     ListView.builder(
                       padding: const EdgeInsets.all(16),
                       itemCount: students.length,

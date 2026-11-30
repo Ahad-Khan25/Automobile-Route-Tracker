@@ -233,12 +233,21 @@ create table if not exists public.schedules (
   org_id uuid not null references public.organizations(id) on delete cascade,
   bus_id uuid not null references public.buses(id) on delete cascade,
   direction text not null check (direction in ('outbound', 'inbound')),
-  depart_time time not null,
+  label text not null default 'Morning Pick-up',
+  start_time time not null default '07:15:00',
+  depart_time time not null default '07:15:00',
+  days_of_week int[] not null default '{1,2,3,4,5}',
   days int[] not null default '{1,2,3,4,5}',
   is_active boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.schedules add column if not exists label text not null default 'Morning Pick-up';
+alter table public.schedules add column if not exists start_time time not null default '07:15:00';
+alter table public.schedules add column if not exists depart_time time not null default '07:15:00';
+alter table public.schedules add column if not exists days_of_week int[] not null default '{1,2,3,4,5}';
+alter table public.schedules add column if not exists days int[] not null default '{1,2,3,4,5}';
 
 -- ----------------------------------------------------------------------------
 -- 5. Trips, Trip Events, Bus Positions, Notifications & Device Tokens

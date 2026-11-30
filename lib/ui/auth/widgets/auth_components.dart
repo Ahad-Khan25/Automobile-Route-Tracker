@@ -77,7 +77,7 @@ class RoleSelectorPill extends StatelessWidget {
                     child: _RoleTab(
                       key: const Key('role_tab_user'),
                       label: 'Student',
-                      subtitle: 'Phone + OTP',
+                      subtitle: 'WhatsApp OTP',
                       icon: Icons.school_outlined,
                       active: selectedRole == UserRole.user,
                       onTap: () => onChanged(UserRole.user),

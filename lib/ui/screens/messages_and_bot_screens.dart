@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/config.dart';
 import '../../core/constants.dart';
 import '../../state/controllers.dart';
 import '../theme/campus_theme.dart';
@@ -358,7 +360,11 @@ class _AskNavigatorSheetState extends State<AskNavigatorSheet> {
                                         Icons.support_agent_rounded,
                                         size: 18,
                                       ),
-                                      label: Text(AppTerms.contactAdmin),
+                                      label: Text(
+                                        auth.isAdmin
+                                            ? 'Contact Platform Support'
+                                            : AppTerms.contactAdmin,
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -445,7 +451,9 @@ class _AskNavigatorSheetState extends State<AskNavigatorSheet> {
                       color: CampusColors.amethyst,
                     ),
                     label: Text(
-                      '${AppTerms.contactAdmin} (Escalate to Messages)',
+                      auth.isAdmin
+                          ? 'Contact Platform Support (Escalate to Support)'
+                          : '${AppTerms.contactAdmin} (Escalate to Messages)',
                       style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -481,6 +489,8 @@ class _MessagesInboxTabState extends State<MessagesInboxTab> {
     SupportController supportCtrl,
     UiPreferencesController prefs,
   ) {
+    final auth = context.read<AuthController>();
+    final isAdmin = auth.isAdmin;
     final subjectCtrl = TextEditingController();
     final bodyCtrl = TextEditingController();
     final formKey = GlobalKey<FormState>();
@@ -522,18 +532,28 @@ class _MessagesInboxTabState extends State<MessagesInboxTab> {
                     ),
                     const SizedBox(height: 16),
                     Text(
-                      prefs.tr(
-                        AppTerms.contactAdmin,
-                        'Admin se rabta karein',
-                      ),
+                      isAdmin
+                          ? prefs.tr(
+                              'Contact UniBus Platform Support',
+                              'Platform Support se rabta karein',
+                            )
+                          : prefs.tr(
+                              AppTerms.contactAdmin,
+                              'Admin se rabta karein',
+                            ),
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      prefs.tr(
-                        'Ask about missing rooms, exam halls, or route updates.',
-                        'Kamray, exam hall ya rastay ke baray mein poochein.',
-                      ),
+                      isAdmin
+                          ? prefs.tr(
+                              'Contact our technical support team ($kSupportEmail) for university fleet, driver provisioning, or billing support.',
+                              'Platform support team se rabta karein.',
+                            )
+                          : prefs.tr(
+                              'Message your University Transport Admin about bus routes, stops, or schedule updates.',
+                              'Bus route, stop ya schedule ke baray mein Admin se poochein.',
+                            ),
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                     const SizedBox(height: 16),
@@ -556,7 +576,9 @@ class _MessagesInboxTabState extends State<MessagesInboxTab> {
                               : null,
                       decoration: InputDecoration(
                         labelText: prefs.tr('Subject', 'Unwaan (Subject)'),
-                        hintText: 'e.g. Route to Exam Hall 2',
+                        hintText: isAdmin
+                            ? 'e.g. Fleet / Driver Provisioning Support'
+                            : 'e.g. Bus 12 Stop Schedule Question',
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -569,12 +591,19 @@ class _MessagesInboxTabState extends State<MessagesInboxTab> {
                               : null,
                       decoration: InputDecoration(
                         labelText: prefs.tr('Message', 'Paigham'),
-                        hintText: 'Write your question for the Campus Admin...',
+                        hintText: isAdmin
+                            ? 'Write your message for UniBus Platform Support...'
+                            : 'Write your question for the Transport Admin...',
                       ),
                     ),
                     const SizedBox(height: 18),
                     GradientPillButton(
-                      label: prefs.tr('Send Message', 'Paigham Bhejein'),
+                      label: isAdmin
+                          ? prefs.tr(
+                              'Send to Platform Support',
+                              'Support ko Paigham Bhejein',
+                            )
+                          : prefs.tr('Send Message', 'Paigham Bhejein'),
                       icon: Icons.send_rounded,
                       busy: saving,
                       onPressed: () async {
@@ -691,6 +720,143 @@ class _MessagesInboxTabState extends State<MessagesInboxTab> {
             ),
           ),
 
+          // Role-Aware Direct Contact Bar:
+          // - Admin: Contact Platform Support (Email, WhatsApp, Call)
+          // - Student: Contact Transport Admin AND Assigned Bus Driver (Call, WhatsApp, Message)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Builder(
+              builder: (ctx) {
+                final unibus = ctx.watch<UniBusController>();
+                if (auth.isAdmin) {
+                  return Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: CampusColors.lavenderVeil.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        const Text(
+                          'UniBus Platform Support (For University Admins)',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            color: CampusColors.spaceIndigo,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: <Widget>[
+                            ActionChip(
+                              avatar: const Icon(Icons.email_outlined, size: 16),
+                              label: const Text('Email Support'),
+                              onPressed: () => launchUrl(
+                                Uri.parse(
+                                  'mailto:$kSupportEmail?subject=${Uri.encodeComponent("UniBus Admin Support - ${auth.currentUniversity.name}")}',
+                                ),
+                              ),
+                            ),
+                            ActionChip(
+                              avatar: const Icon(Icons.chat_rounded, size: 16),
+                              label: const Text('WhatsApp Support'),
+                              onPressed: () => launchUrl(
+                                Uri.parse(
+                                  'https://wa.me/$kSupportWhatsApp?text=${Uri.encodeComponent("Hello UniBus Platform Support, Admin of ${auth.currentUniversity.name} here.")}',
+                                ),
+                                mode: LaunchMode.externalApplication,
+                              ),
+                            ),
+                            ActionChip(
+                              avatar: const Icon(Icons.call_rounded, size: 16),
+                              label: const Text('Call Support'),
+                              onPressed: () =>
+                                  launchUrl(Uri.parse('tel:$kSupportPhone')),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  );
+                }
+
+                final studentBus = auth.user != null
+                    ? (unibus.busForStudent(auth.user!) ??
+                        unibus.busesForOrg(auth.currentUniversityId).firstOrNull)
+                    : null;
+                final driverPhone =
+                    studentBus?.assignedDriverPhone ?? '+923005112233';
+                final driverName =
+                    studentBus?.assignedDriverName ?? 'Bus Driver';
+
+                return Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: CampusColors.lavenderVeil.withValues(alpha: 0.55),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Quick Contact • Transport Admin & $driverName (Bus ${studentBus?.busNumber ?? "12"})',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          color: CampusColors.spaceIndigo,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: <Widget>[
+                          ActionChip(
+                            avatar: const Icon(Icons.call_rounded, size: 16),
+                            label: const Text('Call Driver'),
+                            onPressed: () =>
+                                launchUrl(Uri.parse('tel:$driverPhone')),
+                          ),
+                          ActionChip(
+                            avatar: const Icon(Icons.chat_rounded, size: 16),
+                            label: const Text('WhatsApp Driver'),
+                            onPressed: () {
+                              final digits = driverPhone.replaceAll(
+                                RegExp(r'[^0-9]'),
+                                '',
+                              );
+                              launchUrl(
+                                Uri.parse(
+                                  'https://wa.me/$digits?text=${Uri.encodeComponent("Assalam o Alaikum, Student on Bus ${studentBus?.busNumber ?? "12"} here.")}',
+                                ),
+                                mode: LaunchMode.externalApplication,
+                              );
+                            },
+                          ),
+                          ActionChip(
+                            avatar: const Icon(
+                              Icons.support_agent_rounded,
+                              size: 16,
+                            ),
+                            label: const Text('Message Transport Admin'),
+                            onPressed: () => _showNewMessageModal(
+                              context,
+                              supportCtrl,
+                              prefs,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+
           // Filter chips (`26_admin_messages_inbox`)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
@@ -751,19 +917,29 @@ class _MessagesInboxTabState extends State<MessagesInboxTab> {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            prefs.tr(
-                              'Need help finding a lecture room, teacher\'s office, or exam hall? Start a conversation with the Campus Admin.',
-                              'Kisi kamray ya exam hall ke baray mein madad chahiye? Admin ko paigham bhejein.',
-                            ),
+                            auth.isAdmin
+                                ? prefs.tr(
+                                    'Need technical or fleet provisioning help? Contact UniBus Platform Support ($kSupportEmail) or reply to student threads here.',
+                                    'Platform Support se rabta karein ya talaba ke paighamat dekhein.',
+                                  )
+                                : prefs.tr(
+                                    'Need help with your bus route, boarding stop, or schedule? Message your University Transport Admin or contact your bus driver above.',
+                                    'Bus route ya stop ke baray mein Admin ya Driver se rabta karein.',
+                                  ),
                             textAlign: TextAlign.center,
                             style: Theme.of(context).textTheme.bodySmall,
                           ),
                           const SizedBox(height: 16),
                           GradientPillButton(
-                            label: prefs.tr(
-                              AppTerms.contactAdmin,
-                              'Admin se rabta karein',
-                            ),
+                            label: auth.isAdmin
+                                ? prefs.tr(
+                                    'Contact Platform Support',
+                                    'Platform Support se rabta karein',
+                                  )
+                                : prefs.tr(
+                                    AppTerms.contactAdmin,
+                                    'Admin se rabta karein',
+                                  ),
                             icon: Icons.support_agent_rounded,
                             onPressed: () => _showNewMessageModal(
                               context,
@@ -1485,6 +1661,29 @@ class ProfileTab extends StatelessWidget {
                             ),
                     ),
                     const Divider(height: 1),
+                    if (auth.isAdmin) ...<Widget>[
+                      ListTile(
+                        leading: const Icon(
+                          Icons.support_agent_rounded,
+                          color: CampusColors.amethyst,
+                        ),
+                        title: Text(
+                          prefs.tr(
+                            'Contact UniBus Platform Support',
+                            'Platform Support se rabta karein',
+                          ),
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        subtitle: const Text(kSupportEmail),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () => launchUrl(
+                          Uri.parse(
+                            'mailto:$kSupportEmail?subject=${Uri.encodeComponent("UniBus Admin Support - ${auth.currentUniversity.name}")}',
+                          ),
+                        ),
+                      ),
+                      const Divider(height: 1),
+                    ],
                     ListTile(
                       leading: const Icon(
                         Icons.auto_awesome_rounded,

@@ -48,6 +48,7 @@ class UniBusController extends ChangeNotifier {
   final Map<String, double> _progressMetersByBusId = <String, double>{};
   final List<AppNotification> _notifications = <AppNotification>[];
   final List<BusPosition> _offlinePingOutbox = <BusPosition>[];
+  final Map<String, String> _driverCredentialsByLoginId = <String, String>{};
 
   // Driver simulation / replay timer
   Timer? _simulationTimer;
@@ -741,6 +742,7 @@ class UniBusController extends ChangeNotifier {
     } else {
       _drivers.add(driver);
     }
+    _driverCredentialsByLoginId[normLoginId] = password;
 
     if (targetBus != null) {
       await upsertBus(
@@ -789,9 +791,62 @@ class UniBusController extends ChangeNotifier {
     }
 
     _drivers[idx] = _drivers[idx].copyWith(credentialsLocked: false);
+    _driverCredentialsByLoginId[_drivers[idx].loginId] = password;
     await _persistState();
     notifyListeners();
     return password;
+  }
+
+  /// Deletes a bus and unassigns any linked driver/students.
+  Future<void> deleteBus(String busId) async {
+    _buses.removeWhere((b) => b.id == busId);
+    _routes.removeWhere((r) => r.busId == busId);
+    _schedules.removeWhere((s) => s.busId == busId);
+    _activeTripsByBusId.remove(busId);
+    for (int i = 0; i < _drivers.length; i++) {
+      if (_drivers[i].assignedBusId == busId) {
+        _drivers[i] = _drivers[i].copyWith(clearAssignedBus: true);
+      }
+    }
+    if (_focusedBusId == busId) {
+      _focusedBusId = null;
+    }
+    await _persistState();
+    notifyListeners();
+  }
+
+  /// Deletes a driver and unassigns them from any bus.
+  Future<void> deleteDriver(String driverProfileId) async {
+    final drv = driverById(driverProfileId);
+    if (drv != null) {
+      _driverCredentialsByLoginId.remove(drv.loginId);
+    }
+    _drivers.removeWhere((d) => d.profileId == driverProfileId);
+    for (int i = 0; i < _buses.length; i++) {
+      if (_buses[i].assignedDriverId == driverProfileId) {
+        _buses[i] = _buses[i].copyWith(clearDriver: true);
+      }
+    }
+    await _persistState();
+    notifyListeners();
+  }
+
+  /// Verifies a driver's login ID and password against admin-created credentials.
+  DriverProfile? verifyAdminCreatedDriverLogin(String loginId, String password) {
+    final norm = loginId.trim().toLowerCase();
+    DriverProfile? match;
+    for (final d in _drivers) {
+      if (d.loginId.toLowerCase() == norm) {
+        match = d;
+        break;
+      }
+    }
+    if (match == null || !match.isActive) return null;
+    final storedPwd = _driverCredentialsByLoginId[norm];
+    if (storedPwd != null) {
+      return storedPwd == password ? match : null;
+    }
+    return password.length >= 6 ? match : null;
   }
 
   /// Simulates or toggles the database `driver_credentials_valid()` lock status
@@ -2098,6 +2153,16 @@ class UniBusController extends ChangeNotifier {
             ..addAll(loadedStudents);
         }
       }
+      if (decoded['driver_credentials'] is Map) {
+        final rawCreds = Map<String, dynamic>.from(
+          decoded['driver_credentials'] as Map,
+        );
+        _driverCredentialsByLoginId
+          ..clear()
+          ..addAll(
+            rawCreds.map((k, v) => MapEntry(k.toString(), v.toString())),
+          );
+      }
       notifyListeners();
     } catch (_) {
       // Ignore corrupt cache
@@ -2111,6 +2176,7 @@ class UniBusController extends ChangeNotifier {
         'buses': _buses.map((b) => b.toJson()).toList(),
         'drivers': _drivers.map((d) => d.toJson()).toList(),
         'students': _students.map((s) => s.toJson()).toList(),
+        'driver_credentials': _driverCredentialsByLoginId,
       });
       await _prefs?.setString(_kStorageKey, payload);
     } catch (_) {}

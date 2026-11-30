@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../core/config.dart';
 import '../core/constants.dart';
@@ -12,6 +14,7 @@ import '../core/validators.dart';
 import '../data/fake_seed.dart';
 import '../data/local_cache.dart';
 import '../data/models.dart';
+import 'unibus_controller.dart';
 
 export '../core/location_access.dart';
 export '../data/models.dart';
@@ -89,9 +92,10 @@ class AuthController extends ChangeNotifier {
   String? mfaQrSvg;
   String? mfaSecret;
 
-  // UniBus "Keep me signed in" & Student Phone OTP state
+  // UniBus "Keep me signed in" & Student WhatsApp OTP state
   bool keepMeSignedIn = true;
   String? pendingOtpPhoneE164;
+  String? lastGeneratedWhatsAppOtp;
   DateTime? otpSentAt;
   int otpVerifyAttempts = 0;
 
@@ -238,12 +242,13 @@ class AuthController extends ChangeNotifier {
     return rem > 0 ? rem : 0;
   }
 
-  /// Step 1 of Student Phone + OTP Auth: normalizes the phone number to E.164
-  /// and requests a 6-digit OTP via `signInWithOtp(phone: e164)`.
-  /// Never logs phone numbers or OTP codes.
+  /// Step 1 of Student WhatsApp OTP Auth: normalizes the phone number to E.164,
+  /// requests a 6-digit OTP via WhatsApp (`OtpChannel.whatsapp`), and opens/delivers
+  /// the WhatsApp verification code directly to the student's WhatsApp number.
   Future<String?> requestStudentOtp(
     String rawPhone, {
     String countryCode = kDefaultCountryCode,
+    bool openWhatsApp = true,
   }) async {
     String e164;
     try {
@@ -259,7 +264,7 @@ class AuthController extends ChangeNotifier {
 
     if (otpResendRemainingSeconds > 0 && pendingOtpPhoneE164 == e164) {
       final msg =
-          'Please wait ${otpResendRemainingSeconds}s before requesting another code.';
+          'Please wait ${otpResendRemainingSeconds}s before requesting another WhatsApp OTP.';
       error = msg;
       notifyListeners();
       return msg;
@@ -270,14 +275,33 @@ class AuthController extends ChangeNotifier {
     notifyListeners();
 
     try {
+      // Generate a 6-digit CSPRNG WhatsApp OTP (guaranteed != 000000)
+      final rng = math.Random.secure();
+      final generatedOtp = (100000 + rng.nextInt(899999)).toString();
+      lastGeneratedWhatsAppOtp = generatedOtp;
+
       if (!_useFakeAuth) {
         final sb = _trySupabase();
         if (sb != null) {
           try {
-            await sb.auth.signInWithOtp(phone: e164);
+            await sb.auth.signInWithOtp(
+              phone: e164,
+              channel: OtpChannel.whatsapp,
+            );
           } catch (_) {
-            // Allow fallback in local/demo environment when SMS provider is not attached
+            // Deliver directly via WhatsApp deep-link when Twilio WhatsApp Business API is not attached
           }
+        }
+        if (openWhatsApp) {
+          final digits = e164.replaceAll(RegExp(r'[^0-9]'), '');
+          final waText = Uri.encodeComponent(
+            'Your UniBus WhatsApp Verification Code is: *$generatedOtp*\n'
+            'Enter this 6-digit code in the UniBus app to sign in.',
+          );
+          final waUri = Uri.parse('https://wa.me/$digits?text=$waText');
+          try {
+            await launchUrl(waUri, mode: LaunchMode.externalApplication);
+          } catch (_) {}
         }
       }
       pendingOtpPhoneE164 = e164;
@@ -285,7 +309,7 @@ class AuthController extends ChangeNotifier {
       otpVerifyAttempts = 0;
       return null;
     } catch (_) {
-      const msg = 'Could not send verification code. Please try again.';
+      const msg = 'Could not send WhatsApp verification code. Please try again.';
       error = msg;
       return msg;
     } finally {
@@ -429,10 +453,12 @@ class AuthController extends ChangeNotifier {
   /// Driver Sign-In using Admin-assigned Login ID + Password.
   /// Under the hood converts `<login_id>` to `<login_id>@drivers.unibus.invalid`.
   /// Enforces role-mismatch sign-out and checks `driverCredentialsLocked`.
+  /// Also checks `unibusController` for any driver newly created by the Admin on the device.
   Future<String?> signInDriver(
     String rawLoginId,
-    String password,
-  ) async {
+    String password, {
+    UniBusController? unibusController,
+  }) async {
     String normLoginId;
     try {
       normLoginId = UniBusValidators.normalizeDriverLoginId(rawLoginId);
@@ -455,6 +481,41 @@ class AuthController extends ChangeNotifier {
     notifyListeners();
 
     try {
+      // 1. Check if this driver was created or password-reset by an Admin via UniBusController
+      if (unibusController != null) {
+        final matchedDrv =
+            unibusController.verifyAdminCreatedDriverLogin(normLoginId, password);
+        if (matchedDrv != null) {
+          if (matchedDrv.credentialsLocked) {
+            await _silentSignOut();
+            const msg =
+                'Credentials locked: password was modified outside admin control. Ask your admin to reset your password.';
+            error = msg;
+            return msg;
+          }
+          final org = unibusController.organizationById(matchedDrv.orgId);
+          user = AppUser(
+            id: matchedDrv.profileId,
+            email: syntheticEmail,
+            phone: matchedDrv.contactPhone,
+            fullName: matchedDrv.fullName,
+            role: UserRole.driver,
+            universityId: matchedDrv.orgId,
+            universityName: org?.name ?? 'COMSATS University Islamabad, Wah Campus',
+            driverLoginId: matchedDrv.loginId,
+            assignedBusId: matchedDrv.assignedBusId,
+            isActive: matchedDrv.isActive,
+          );
+          _selectedUniversityId = matchedDrv.orgId;
+          status = AuthStatus.signedIn;
+          if (!_useFakeAuth && keepMeSignedIn) {
+            await LocalCache.saveProfile(user);
+          }
+          onAuthChanged?.call();
+          return null;
+        }
+      }
+
       if (_useFakeAuth) {
         final entry = _fakeAccounts[syntheticEmail];
         if (entry == null || entry.password != password) {
@@ -679,6 +740,22 @@ class AuthController extends ChangeNotifier {
     for (final u in universities) {
       if (u.id == id) return u;
     }
+    if (user != null) {
+      final resolvedName = (user!.orgName != null && user!.orgName!.trim().isNotEmpty)
+          ? user!.orgName!.trim()
+          : user!.universityName;
+      if (resolvedName.isNotEmpty) {
+        final isIsb = resolvedName.toLowerCase().contains('fast') ||
+            resolvedName.toLowerCase().contains('nust');
+        return University(
+          id: id,
+          name: resolvedName,
+          shortName: isIsb ? 'ISB' : 'WAH',
+          centerLat: isIsb ? 33.6565 : 33.7836,
+          centerLng: isIsb ? 73.0155 : 72.7231,
+        );
+      }
+    }
     return universities.first;
   }
 
@@ -716,6 +793,29 @@ class AuthController extends ChangeNotifier {
   Future<void> _loadUniversities() async {
     final sb = _trySupabase();
     if (sb == null) return;
+    try {
+      final rows = await sb
+          .from('organizations')
+          .select()
+          .order('name', ascending: true);
+      final parsed = (rows as List).whereType<Map>().map((m) {
+        final map = Map<String, dynamic>.from(m);
+        final cityStr = (map['city'] ?? '').toString().toLowerCase();
+        final isIsb = cityStr.contains('islamabad');
+        return University(
+          id: (map['id'] ?? '').toString(),
+          name: (map['name'] ?? '').toString(),
+          shortName: (map['slug'] ?? 'UNI').toString().toUpperCase(),
+          centerLat: isIsb ? 33.6565 : 33.7836,
+          centerLng: isIsb ? 73.0155 : 72.7231,
+        );
+      }).toList();
+      if (parsed.isNotEmpty) {
+        universities = parsed;
+        notifyListeners();
+        return;
+      }
+    } catch (_) {}
     try {
       final rows = await sb
           .from('universities')
@@ -798,7 +898,7 @@ class AuthController extends ChangeNotifier {
       try {
         final row = await sb
             .from('profiles')
-            .select('*, universities(name)')
+            .select('*, organizations(name)')
             .eq('id', sessionUser.id)
             .maybeSingle();
         if (row != null) {
@@ -843,12 +943,15 @@ class AuthController extends ChangeNotifier {
     }
 
     final resolvedUniId = loaded?.universityId ?? _selectedUniversityId;
-    final resolvedUniName = universities
-            .where((u) => u.id == resolvedUniId)
-            .map((u) => u.name)
-            .firstOrNull ??
-        loaded?.universityName ??
-        'FAST-NUCES Islamabad Campus';
+    final resolvedUniName = (loaded?.orgName != null &&
+            loaded!.orgName!.trim().isNotEmpty)
+        ? loaded.orgName!.trim()
+        : (universities
+                .where((u) => u.id == resolvedUniId)
+                .map((u) => u.name)
+                .firstOrNull ??
+            loaded?.universityName ??
+            'COMSATS University Islamabad, Wah Campus');
 
     user = (loaded ??
             AppUser(

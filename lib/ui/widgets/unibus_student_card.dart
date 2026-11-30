@@ -8,6 +8,7 @@ import '../../core/eta/eta_engine.dart';
 import '../../core/geo_utils.dart';
 import '../../state/controllers.dart';
 import '../theme/campus_theme.dart';
+import 'unibus_map_screens.dart';
 
 /// Live Single-Bus Student Map & "Missed the Bus?" Catch-Up Helper Card.
 ///
@@ -205,6 +206,11 @@ class StudentLiveBusDashboardCard extends StatelessWidget {
                     options: MapOptions(
                       initialCenter: busLatLng,
                       initialZoom: 12.4,
+                      onTap: (_, _) => FullScreenBusMapScreen.open(
+                        context,
+                        title: 'Bus ${bus.busNumber} (${bus.numberPlate}) • Live Tracker',
+                        singleBusId: bus.id,
+                      ),
                     ),
                     children: <Widget>[
                       TileLayer(
@@ -309,6 +315,29 @@ class StudentLiveBusDashboardCard extends StatelessWidget {
                         ],
                       ),
                     ],
+                  ),
+                  Positioned(
+                    left: 10,
+                    bottom: 10,
+                    child: FilledButton.tonalIcon(
+                      key: const Key('student_fullscreen_map_btn'),
+                      onPressed: () => FullScreenBusMapScreen.open(
+                        context,
+                        title: 'Bus ${bus.busNumber} (${bus.numberPlate}) • Live Tracker',
+                        singleBusId: bus.id,
+                      ),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(110, 40),
+                      ),
+                      icon: const Icon(Icons.fullscreen_rounded, size: 18),
+                      label: const Text(
+                        'Full Map',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
                   ),
                   Positioned(
                     right: 10,

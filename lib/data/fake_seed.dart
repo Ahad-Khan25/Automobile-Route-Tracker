@@ -11,6 +11,22 @@ class FakeSeedData {
 
   static List<University> get universities => const <University>[
         University(
+          id: '11111111-1111-4111-8111-111111111111',
+          name: 'COMSATS University Islamabad, Wah Campus',
+          shortName: 'CUI-WAH',
+          domain: 'comsats.edu.pk',
+          centerLat: 33.7836,
+          centerLng: 72.7231,
+        ),
+        University(
+          id: '22222222-2222-4222-8222-222222222222',
+          name: 'FAST-NUCES Islamabad Campus',
+          shortName: 'FAST-ISB',
+          domain: 'nu.edu.pk',
+          centerLat: 33.6565,
+          centerLng: 73.0155,
+        ),
+        University(
           id: 'uni-fast-isb',
           name: 'FAST-NUCES Islamabad Campus',
           shortName: 'FAST-ISB',

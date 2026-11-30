@@ -8,6 +8,7 @@ import '../../core/constants.dart';
 import '../../core/eta/eta_engine.dart';
 import '../../state/controllers.dart';
 import '../theme/campus_theme.dart';
+import '../widgets/unibus_map_screens.dart';
 
 /// Driver App Shell (`lib/ui/screens/driver_screens.dart`)
 ///
@@ -211,9 +212,32 @@ class _DriverShellScreenState extends State<DriverShellScreen> {
         ),
         actions: <Widget>[
           IconButton(
+            tooltip: 'Full Screen Map',
+            onPressed: bus == null
+                ? null
+                : () => FullScreenBusMapScreen.open(
+                      context,
+                      title: 'Driver Console • Bus ${bus.busNumber}',
+                      singleBusId: bus.id,
+                    ),
+            icon: const Icon(Icons.fullscreen_rounded),
+          ),
+          IconButton(
             tooltip: 'Call Transport Admin',
             onPressed: _callAdmin,
             icon: const Icon(Icons.support_agent_rounded),
+          ),
+          IconButton(
+            tooltip: 'WhatsApp Transport Admin',
+            onPressed: () async {
+              final uri = Uri.parse(
+                'https://wa.me/$kSupportWhatsApp?text=${Uri.encodeComponent('Assalam o Alaikum Admin, Driver ${user.fullName} (Bus ${bus?.busNumber ?? '-'}) here.')}',
+              );
+              try {
+                await launchUrl(uri, mode: LaunchMode.externalApplication);
+              } catch (_) {}
+            },
+            icon: const Icon(Icons.chat_rounded),
           ),
           IconButton(
             key: const Key('driver_signout_btn'),
@@ -336,12 +360,17 @@ class _DriverShellScreenState extends State<DriverShellScreen> {
 
     return Stack(
       children: <Widget>[
-        // Live FlutterMap
+        // Live FlutterMap (tapping opens Full Screen Bus Map)
         FlutterMap(
           mapController: _mapController,
           options: MapOptions(
             initialCenter: busLatLng,
             initialZoom: 12.6,
+            onTap: (_, _) => FullScreenBusMapScreen.open(
+              context,
+              title: 'Driver Console • Bus ${bus.busNumber} (${bus.numberPlate})',
+              singleBusId: bus.id,
+            ),
           ),
           children: <Widget>[
             TileLayer(

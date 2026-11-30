@@ -2,12 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:provider/provider.dart';
 
-import '../../core/config.dart';
 import '../../core/constants.dart';
 import '../../core/geo_utils.dart';
 import '../../state/controllers.dart';
 import '../theme/campus_theme.dart';
 import '../widgets/unibus_admin_fleet_card.dart';
+import '../widgets/unibus_map_screens.dart';
 import 'messages_and_bot_screens.dart';
 import 'navigation_screen.dart';
 
@@ -1438,11 +1438,32 @@ class _AdminCaptureLocationScreenState
     }
 
     final secId =
-        _selectedSectionId ?? sectionsCtrl.sections.firstOrNull?.id ?? '';
-    if (secId.isEmpty) {
-      setState(() => _saveError = 'Please select a Section.');
-      return;
-    }
+        _selectedSectionId ?? sectionsCtrl.sections.firstOrNull?.id ?? 'sec-default';
+
+    // Also add/update this stop on the selected Bus Route in UniBusController!
+    try {
+      final unibus = context.read<UniBusController>();
+      final auth = context.read<AuthController>();
+      final orgBuses = unibus.busesForOrg(auth.currentUniversityId);
+      if (orgBuses.isNotEmpty) {
+        final matchedBus = orgBuses
+                .where((b) =>
+                    _buildingCtrl.text.trim().toUpperCase().contains(b.busNumber))
+                .firstOrNull ??
+            orgBuses.first;
+        final offsetMin = int.tryParse(_floorCtrl.text.trim()) ?? 15;
+        final dwellSec = int.tryParse(_roomCtrl.text.trim()) ?? 45;
+        await unibus.upsertRouteStop(
+          busId: matchedBus.id,
+          name: _nameCtrl.text.trim(),
+          lat: pt.lat,
+          lng: pt.lng,
+          offsetMin: offsetMin,
+          dwellSec: dwellSec,
+        );
+      }
+    } catch (_) {}
+    if (!context.mounted) return;
 
     // 1. Check far-from-campus warning (> kCampusWarnRadiusM)
     final distCampus = captureCtrl.distanceFromCampusM ?? 0.0;
@@ -1693,7 +1714,7 @@ class _AdminCaptureLocationScreenState
                 _buildSourceTabPanel(context, captureCtrl, prefs, isDark),
                 const SizedBox(height: 16),
 
-                // Live Map Preview with Accuracy Circle (`CircleLayer`)
+                // inDrive-Style Search + Draggable Map Pin Preview
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
@@ -1708,7 +1729,10 @@ class _AdminCaptureLocationScreenState
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: <Widget>[
                           Text(
-                            prefs.tr('Coordinates Preview', 'Coordinates Preview'),
+                            prefs.tr(
+                              'Search & Move Bus Stop Pin (inDrive Mode)',
+                              'Stop Talash Karein ya Pin Hilayein',
+                            ),
                             style: Theme.of(context).textTheme.titleMedium,
                           ),
                           Flexible(
@@ -1717,7 +1741,7 @@ class _AdminCaptureLocationScreenState
                                   ? '✓ ${currentPoint.lat.toStringAsFixed(5)}°, ${currentPoint.lng.toStringAsFixed(5)}°'
                                   : (captureCtrl.livePosition != null
                                       ? '✓ ${captureCtrl.livePosition!.latitude.toStringAsFixed(5)}°, ${captureCtrl.livePosition!.longitude.toStringAsFixed(5)}°'
-                                      : 'Tap map or capture above'),
+                                      : 'Drag map or search above'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -1733,74 +1757,16 @@ class _AdminCaptureLocationScreenState
                         ],
                       ),
                       const SizedBox(height: 10),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(16),
-                        child: SizedBox(
-                          height: 185,
-                          width: double.infinity,
-                          child: FlutterMap(
-                            options: MapOptions(
-                              initialCenter: mapCenter,
-                              initialZoom: 17.2,
-                              onTap: (_, latLng) {
-                                captureCtrl.setMapPin(latLng);
-                              },
-                            ),
-                            children: <Widget>[
-                              TileLayer(
-                                urlTemplate: kOsmTileUrl,
-                                userAgentPackageName: kUserAgentPackageName,
-                                errorTileCallback: (_, _, _) {},
-                              ),
-                              if (currentPoint != null &&
-                                  currentPoint.accuracyM != null)
-                                CircleLayer(
-                                  circles: <CircleMarker>[
-                                    CircleMarker(
-                                      point: currentPoint.latLng,
-                                      radius: currentPoint.accuracyM!,
-                                      useRadiusInMeter: true,
-                                      color: _accuracyColor(
-                                        currentPoint.accuracyM,
-                                      ).withValues(alpha: 0.22),
-                                      borderColor: _accuracyColor(
-                                        currentPoint.accuracyM,
-                                      ),
-                                      borderStrokeWidth: 2,
-                                    ),
-                                  ],
-                                ),
-                              if (currentPoint != null)
-                                MarkerLayer(
-                                  markers: <Marker>[
-                                    Marker(
-                                      point: currentPoint.latLng,
-                                      width: 44,
-                                      height: 44,
-                                      child: Container(
-                                        decoration: const BoxDecoration(
-                                          color: CampusColors.amethyst,
-                                          shape: BoxShape.circle,
-                                          boxShadow: <BoxShadow>[
-                                            BoxShadow(
-                                              color: Color(0x382E294E),
-                                              blurRadius: 12,
-                                              offset: Offset(0, 4),
-                                            ),
-                                          ],
-                                        ),
-                                        child: const Icon(
-                                          Icons.location_on_rounded,
-                                          color: Colors.white,
-                                          size: 24,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                            ],
-                          ),
-                        ),
+                      InDriveMapPinPicker(
+                        initialCenter: mapCenter,
+                        onPinMoved: (latLng) {
+                          captureCtrl.setMapPin(latLng);
+                        },
+                        onSuggestedNameSelected: (suggestedName) {
+                          if (_nameCtrl.text.trim().isEmpty) {
+                            setState(() => _nameCtrl.text = suggestedName);
+                          }
+                        },
                       ),
 
                       // Suggested Name Chip from parsed Google Maps link
@@ -1826,50 +1792,6 @@ class _AdminCaptureLocationScreenState
                               _nameCtrl.text = currentPoint.suggestedName!;
                             });
                           },
-                        ),
-                      ],
-
-                      // Amber Warning Chips (`currentPoint.warnings`)
-                      if (currentPoint != null &&
-                          currentPoint.warnings.isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: currentPoint.warnings.map((w) {
-                            return Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color:
-                                    CampusColors.camel.withValues(alpha: 0.20),
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(color: CampusColors.camel),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: <Widget>[
-                                  const Icon(
-                                    Icons.warning_amber_rounded,
-                                    size: 14,
-                                    color: CampusColors.camel,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Flexible(
-                                    child: Text(
-                                      w,
-                                      style: const TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            );
-                          }).toList(),
                         ),
                       ],
                     ],
@@ -1898,97 +1820,127 @@ class _AdminCaptureLocationScreenState
                   const SizedBox(height: 14),
                 ],
 
-                // Location Metadata Form (`22_admin_location_form`)
-                Form(
-                  key: _formKey,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      TextFormField(
-                        controller: _nameCtrl,
-                        validator: (v) =>
-                            (v == null ||
-                                    v.trim().isEmpty ||
-                                    v.trim().length > 100)
-                                ? 'Name is required (1–100 chars)'
-                                : null,
-                        decoration: InputDecoration(
-                          labelText: prefs.tr('Name *', 'Naam *'),
-                          hintText: 'e.g. CS Lab 3 or Admin Block',
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      DropdownButtonFormField<String>(
-                        initialValue: _selectedSectionId,
-                        decoration: InputDecoration(
-                          labelText: prefs.tr(AppTerms.section, 'Section'),
-                        ),
-                        items: sectionsCtrl.sections
-                            .map(
-                              (s) => DropdownMenuItem<String>(
-                                value: s.id,
-                                child: Text(s.name),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (v) =>
-                            setState(() => _selectedSectionId = v),
-                      ),
-                      const SizedBox(height: 14),
-                      Row(
+                // Bus Stop Metadata Form (Bus Route, Scheduled Offset, Dwell Time & Landmark Notes)
+                Builder(
+                  builder: (ctx) {
+                    final unibus = ctx.watch<UniBusController>();
+                    final orgBuses = unibus.busesForOrg(auth.currentUniversityId);
+                    final hasSection = sectionsCtrl.sections
+                        .any((s) => s.id == _selectedSectionId);
+                    if (!hasSection && sectionsCtrl.sections.isNotEmpty) {
+                      _selectedSectionId = sectionsCtrl.sections.first.id;
+                    }
+
+                    return Form(
+                      key: _formKey,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          Expanded(
-                            child: TextFormField(
-                              controller: _buildingCtrl,
-                              decoration: InputDecoration(
-                                labelText: prefs.tr('Building', 'Imarat'),
-                                hintText: 'Academic Block A',
-                              ),
+                          TextFormField(
+                            controller: _nameCtrl,
+                            validator: (v) =>
+                                (v == null ||
+                                        v.trim().isEmpty ||
+                                        v.trim().length > 100)
+                                    ? 'Stop name is required (1–100 chars)'
+                                    : null,
+                            decoration: InputDecoration(
+                              labelText: prefs.tr('Bus Stop Name *', 'Bus Stop ka Naam *'),
+                              hintText: 'e.g. Tarnol Phatak Stop or Taxila Underpass Chowk',
                             ),
                           ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: TextFormField(
-                              controller: _floorCtrl,
+                          const SizedBox(height: 14),
+                          // Editable Bus Route Selector + Option to type a custom Route Corridor
+                          if (orgBuses.isNotEmpty)
+                            DropdownButtonFormField<String>(
+                              initialValue: orgBuses.any(
+                                (b) => b.busNumber == _buildingCtrl.text.trim(),
+                              )
+                                  ? _buildingCtrl.text.trim()
+                                  : orgBuses.first.busNumber,
                               decoration: InputDecoration(
-                                labelText: prefs.tr('Floor', 'Manzil'),
-                                hintText: '2nd Floor',
+                                labelText: prefs.tr(
+                                  'Assign to Bus Route',
+                                  'Bus Route muntakhib karein',
+                                ),
                               ),
+                              items: orgBuses
+                                  .map(
+                                    (b) => DropdownMenuItem<String>(
+                                      value: b.busNumber,
+                                      child: Text(
+                                        'Bus ${b.busNumber} (${b.numberPlate}) • ${unibus.routeForBus(b.id)?.name ?? "Route ${b.busNumber}"}',
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (v) {
+                                if (v != null) {
+                                  setState(() => _buildingCtrl.text = v);
+                                }
+                              },
+                            ),
+                          const SizedBox(height: 14),
+                          TextFormField(
+                            controller: _buildingCtrl,
+                            decoration: InputDecoration(
+                              labelText: prefs.tr(
+                                'Route / Corridor Name (Editable)',
+                                'Route ya Corridor ka Naam',
+                              ),
+                              hintText: 'e.g. Route 12: Saddar – Taxila – Wah Corridor',
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: TextFormField(
+                                  controller: _floorCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: InputDecoration(
+                                    labelText: prefs.tr(
+                                      'Scheduled Offset (min)',
+                                      'Scheduled Offset (min)',
+                                    ),
+                                    hintText: 'e.g. 18',
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: TextFormField(
+                                  controller: _roomCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: InputDecoration(
+                                    labelText: prefs.tr(
+                                      'Dwell Time (sec)',
+                                      'Ruknay ka Waqt (sec)',
+                                    ),
+                                    hintText: '45',
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                          TextFormField(
+                            controller: _descCtrl,
+                            maxLines: 2,
+                            decoration: InputDecoration(
+                              labelText: prefs.tr(
+                                'Stop Landmark / Boarding Notes',
+                                'Stop ki Nishani / Hidayat',
+                              ),
+                              hintText:
+                                  'e.g. Stand near PSO pump service road on GT Road...',
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 14),
-                      TextFormField(
-                        controller: _roomCtrl,
-                        decoration: InputDecoration(
-                          labelText: prefs.tr('Room number', 'Kamra number'),
-                          hintText: 'Room 204',
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      TextFormField(
-                        controller: _keywordsCtrl,
-                        decoration: InputDecoration(
-                          labelText: prefs.tr(
-                            'Keywords / teacher names (comma-separated)',
-                            'Asatiza ke naam / Keywords',
-                          ),
-                          hintText: 'Dr. Ahmed Khan, Programming Lab',
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      TextFormField(
-                        controller: _descCtrl,
-                        maxLines: 3,
-                        decoration: InputDecoration(
-                          labelText: prefs.tr('Description', 'Tafseel'),
-                          hintText:
-                              'Undergraduate computing lab with 48 workstations...',
-                        ),
-                      ),
-                    ],
-                  ),
+                    );
+                  },
                 ),
               ],
             ),

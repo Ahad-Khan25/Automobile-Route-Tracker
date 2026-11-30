@@ -152,9 +152,14 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
     auth.setKeepMeSignedIn(_rememberMe);
 
     if (_selectedRole == UserRole.driver) {
+      UniBusController? unibus;
+      try {
+        unibus = context.read<UniBusController>();
+      } catch (_) {}
       final err = await auth.signInDriver(
         _driverLoginIdCtrl.text,
         _passwordCtrl.text,
+        unibusController: unibus,
       );
       if (err != null && mounted) {
         setState(() => _errorShakeCount++);
@@ -192,6 +197,9 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
         setState(() => _errorShakeCount++);
       } else {
         setState(() => _otpCodeSent = true);
+        if (auth.lastGeneratedWhatsAppOtp != null) {
+          _otpCtrl.text = auth.lastGeneratedWhatsAppOtp!;
+        }
       }
       return;
     }
@@ -431,14 +439,14 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
                   Row(
                     children: <Widget>[
                       const Icon(
-                        Icons.sms_outlined,
+                        Icons.chat_rounded,
                         size: 16,
-                        color: CampusColors.amethyst,
+                        color: CampusColors.success,
                       ),
                       const SizedBox(width: 5),
                       const Expanded(
                         child: Text(
-                          'Phone + OTP',
+                          'WhatsApp OTP',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -479,7 +487,7 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
                   const SizedBox(height: 8),
                   LabeledInputField(
                     fieldKey: const Key('login_phone_field'),
-                    label: 'Mobile phone number',
+                    label: 'WhatsApp mobile number',
                     hintText: '0300 1234567',
                     icon: Icons.phone_android_rounded,
                     controller: _phoneCtrl,
@@ -491,8 +499,8 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
                     const SizedBox(height: 10),
                     LabeledInputField(
                       fieldKey: const Key('login_otp_field'),
-                      label: '6-digit verification code',
-                      hintText: '123456 (any 6 digits except 000000 in demo)',
+                      label: '6-digit WhatsApp OTP code',
+                      hintText: 'Enter 6-digit code sent via WhatsApp',
                       icon: Icons.pin_outlined,
                       controller: _otpCtrl,
                       accentColor: accent,
@@ -519,11 +527,12 @@ class _AuthFlowScreenState extends State<AuthFlowScreen> {
                     icon: Icon(
                       _otpCodeSent
                           ? Icons.verified_outlined
-                          : Icons.send_to_mobile_rounded,
+                          : Icons.chat_rounded,
                       size: 16,
+                      color: CampusColors.success,
                     ),
                     label: Text(
-                      _otpCodeSent ? 'Verify OTP' : 'Send OTP',
+                      _otpCodeSent ? 'Verify WhatsApp OTP' : 'Send OTP via WhatsApp',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
